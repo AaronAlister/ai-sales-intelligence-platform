@@ -2,6 +2,9 @@ import sqlite3
 import pandas as pd
 from pathlib import Path
 
+from utils.category_filter import apply_category_filter
+from utils.customer_filter import exclude_internal_customer
+
 
 class RegionalEngine:
 
@@ -22,10 +25,8 @@ class RegionalEngine:
     # LOAD SALES DATA
     # =====================================================
 
-    def _load_sales_data(self):
-        """
-        Loads the required sales data from the database.
-        """
+    def _load_sales_data(self) -> pd.DataFrame:
+        """Load sales data and apply the shared category filter."""
 
         query = """
         SELECT
@@ -34,14 +35,15 @@ class RegionalEngine:
             place_of_supply,
             stock_qty,
             amount,
-            posting_date
-        FROM sales
+            posting_date,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         """
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
 
-        return df
+        return exclude_internal_customer(apply_category_filter(df))
 
     # =====================================================
     # CLEAN REGIONAL DATA
@@ -105,13 +107,16 @@ class RegionalEngine:
         """
 
         query = """
-        SELECT DISTINCT place_of_supply
-        FROM sales
+        SELECT DISTINCT place_of_supply, item_group, customer
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         WHERE place_of_supply IS NOT NULL
         """
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = exclude_internal_customer(df)
+        df = apply_category_filter(df)
 
         regions = (
             df["place_of_supply"]
@@ -375,12 +380,15 @@ class RegionalEngine:
             place_of_supply,
             stock_qty,
             amount,
-            invoice
-        FROM sales
+            invoice,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         """
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
 
         # -------------------------------------------------
         # Clean regional data
@@ -489,12 +497,15 @@ class RegionalEngine:
             place_of_supply,
             stock_qty,
             amount,
-            invoice
-        FROM sales
+            invoice,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         """
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
 
         # -------------------------------------------------
         # Clean data
@@ -503,7 +514,7 @@ class RegionalEngine:
         df = df.dropna(
             subset=[
                 "place_of_supply",
-                "item_name"
+                "item_code"
             ]
         ).copy()
 
@@ -522,8 +533,8 @@ class RegionalEngine:
             )
         )
 
-        df["item_name"] = (
-            df["item_name"]
+        df["item_code"] = (
+            df["item_code"]
             .astype(str)
             .str.strip()
         )
@@ -565,7 +576,7 @@ class RegionalEngine:
         # -------------------------------------------------
 
         result = (
-            region_df.groupby("item_name")
+            region_df.groupby("item_code")
             .agg(
                 Quantity=("stock_qty", "sum"),
                 Revenue=("amount", "sum"),
@@ -576,7 +587,7 @@ class RegionalEngine:
 
         result.rename(
             columns={
-                "item_name": "Product"
+                "item_code": "Product"
             },
             inplace=True
         )
@@ -630,12 +641,15 @@ class RegionalEngine:
             place_of_supply,
             stock_qty,
             amount,
-            invoice
-        FROM sales
+            invoice,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         """
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
 
         # -------------------------------------------------
         # Clean data
@@ -787,8 +801,9 @@ class RegionalEngine:
         SELECT
             place_of_supply,
             posting_date,
-            amount
-        FROM sales
+            amount,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         WHERE
             place_of_supply IS NOT NULL
             AND posting_date IS NOT NULL
@@ -796,6 +811,8 @@ class RegionalEngine:
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
 
         # -------------------------------------------------
         # Clean data
@@ -1449,8 +1466,9 @@ class RegionalEngine:
             place_of_supply,
             customer,
             invoice,
-            amount
-        FROM sales
+            amount,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         WHERE
             place_of_supply IS NOT NULL
             AND customer IS NOT NULL
@@ -1458,6 +1476,8 @@ class RegionalEngine:
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
 
         if df.empty:
             return pd.DataFrame(
@@ -1676,8 +1696,9 @@ class RegionalEngine:
         query = """
         SELECT
             place_of_supply,
-            customer
-        FROM sales
+            customer,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         WHERE
             place_of_supply IS NOT NULL
             AND customer IS NOT NULL
@@ -1685,6 +1706,8 @@ class RegionalEngine:
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
 
         if df.empty:
             return pd.DataFrame(
@@ -1828,16 +1851,19 @@ class RegionalEngine:
             place_of_supply,
             customer,
             invoice,
-            item_name,
+            item_code,
             stock_qty,
-            amount
-        FROM sales
+            amount,
+            item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
         WHERE
             place_of_supply IS NOT NULL
         """
 
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
 
         if df.empty:
             raise ValueError(
@@ -1860,8 +1886,8 @@ class RegionalEngine:
             .str.strip()
         )
 
-        df["item_name"] = (
-            df["item_name"]
+        df["item_code"] = (
+            df["item_code"]
             .astype(str)
             .str.strip()
         )
@@ -1948,7 +1974,7 @@ class RegionalEngine:
 
         product_sales = (
             region_df
-            .groupby("item_name")
+            .groupby("item_code")
             .agg(
                 Revenue=("amount", "sum")
             )
@@ -1964,7 +1990,7 @@ class RegionalEngine:
             top_product_revenue = 0
         else:
             top_product = (
-                product_sales.iloc[0]["item_name"]
+                product_sales.iloc[0]["item_code"]
             )
 
             top_product_revenue = (
@@ -1986,3 +2012,62 @@ class RegionalEngine:
             "Top Product": top_product,
             "Top Product Revenue": top_product_revenue
         }
+
+
+    # =====================================================
+    # 21. ERP TERRITORY ANALYSIS
+    # =====================================================
+
+    def territory_summary(self):
+        """Summarize sales by ERP Territory, separately from Place of Supply."""
+        query = """
+        SELECT territory, amount, total_amount, total_tax,
+               stock_qty, invoice, item_group
+        FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) != LOWER('Aqvastar Smart Flow Solutions (Internal)')) AS sales
+        WHERE transaction_type = 'Sale'
+        """
+        with self._get_connection() as conn:
+            df = pd.read_sql_query(query, conn)
+
+        df = apply_category_filter(df)
+        columns = [
+            "Rank", "Territory", "Revenue Excluding Tax",
+            "Revenue Including Tax", "Tax", "Quantity",
+            "Orders", "Transaction Rows", "Rows With Total"
+        ]
+        if df.empty:
+            return pd.DataFrame(columns=columns)
+
+        df["territory"] = (
+            df["territory"].fillna("Unspecified").astype(str)
+            .str.strip().replace("", "Unspecified")
+        )
+        for column in ("amount", "total_amount", "total_tax", "stock_qty"):
+            df[column] = pd.to_numeric(df[column], errors="coerce")
+
+        summary = (
+            df.groupby("territory", dropna=False)
+            .agg(
+                **{
+                    "Revenue Excluding Tax": ("amount", "sum"),
+                    "Revenue Including Tax": ("total_amount", "sum"),
+                    "Tax": ("total_tax", "sum"),
+                    "Quantity": ("stock_qty", "sum"),
+                    "Orders": ("invoice", "nunique"),
+                    "Transaction Rows": ("invoice", "size"),
+                    "Rows With Total": ("total_amount", "count"),
+                }
+            )
+            .reset_index()
+            .rename(columns={"territory": "Territory"})
+        )
+        for column in (
+            "Revenue Excluding Tax", "Revenue Including Tax",
+            "Tax", "Quantity"
+        ):
+            summary[column] = summary[column].fillna(0)
+        summary = summary.sort_values(
+            "Revenue Excluding Tax", ascending=False
+        ).reset_index(drop=True)
+        summary.insert(0, "Rank", range(1, len(summary) + 1))
+        return summary

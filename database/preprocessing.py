@@ -7,6 +7,7 @@ import pandas as pd
 
 def preprocess_data(
     df: pd.DataFrame,
+    header_row: int = 4,
 ) -> tuple[pd.DataFrame, list[dict[str, Any]], dict[str, int], str]:
     """
     Clean invalid rows, classify returns and duplicates, and write a row-level
@@ -22,7 +23,8 @@ def preprocess_data(
     reports_dir = Path("reports")
     reports_dir.mkdir(parents=True, exist_ok=True)
 
-    row_index_offset = 6
+    # First data row is two Excel rows after the zero-based header index.
+    row_index_offset = header_row + 2
 
     def excel_row(index: Any) -> int:
         return int(index) + row_index_offset

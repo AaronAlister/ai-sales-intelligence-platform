@@ -31,6 +31,8 @@ from dashboards.components.theme import (
 from engines.pricing_engine import PricingEngine
 from database.queries import SalesQueries
 
+from utils.category_filter import render_category_filter
+from utils.formatters import format_inr, format_indian_number
 
 # ============================================================
 # DESIGN SYSTEM
@@ -78,31 +80,15 @@ def safe_text(value: object, default: str = "N/A") -> str:
 
 
 def format_currency(value: float) -> str:
-    """Format Indian currency using compact business notation."""
-    numeric_value = float(value)
-    absolute_value = abs(numeric_value)
-    sign = "-" if numeric_value < 0 else ""
-
-    if absolute_value >= 1_000_000_000:
-        return f"{sign}₹{absolute_value / 1_000_000_000:.2f}B"
-
-    if absolute_value >= 1_000_000:
-        return f"{sign}₹{absolute_value / 1_000_000:.2f}M"
-
-    if absolute_value >= 1_000:
-        return f"{sign}₹{absolute_value / 1_000:.1f}K"
-
-    return f"{sign}₹{absolute_value:,.0f}"
+    """Format currency using the shared Indian INR formatter."""
+    return format_inr(value, decimals=2, compact=True)
 
 
 def format_number(value: float) -> str:
-    """Format dashboard counts and quantities."""
+    """Format counts and quantities using Indian digit grouping."""
     numeric_value = float(value)
-
-    if numeric_value.is_integer():
-        return f"{int(numeric_value):,}"
-
-    return f"{numeric_value:,.1f}"
+    decimals = 0 if numeric_value.is_integer() else 1
+    return format_indian_number(numeric_value, decimals=decimals)
 
 
 def format_percentage(value: float) -> str:
@@ -1047,7 +1033,7 @@ def _price_realization_figure(
         )
 
     required = {
-        "Product",
+        "Item Code",
         "Price Realization %",
     }
 
@@ -1069,7 +1055,7 @@ def _price_realization_figure(
 
     labels = [
         safe_text(value)
-        for value in dataframe["Product"].tolist()
+        for value in dataframe["Item Code"].tolist()
     ]
 
     values = [
@@ -1132,7 +1118,7 @@ def _highest_price_figure(
             dark=True,
         )
 
-    required = {"Product", "Average Selling Price"}
+    required = {"Item Code", "Average Selling Price"}
 
     if not required.issubset(dataframe.columns):
         return _empty_figure(
@@ -1152,7 +1138,7 @@ def _highest_price_figure(
 
     labels = [
         safe_text(value)
-        for value in dataframe["Product"].tolist()
+        for value in dataframe["Item Code"].tolist()
     ]
 
     values = [
@@ -1186,7 +1172,7 @@ def _highest_price_figure(
 
     figure.update_xaxes(
         tickprefix="₹",
-        tickformat="~s",
+        tickformat=",.0f",
         showgrid=True,
         gridcolor=GRID_DARK,
     )
@@ -1318,7 +1304,7 @@ def _discount_band_figure(
 
     figure.update_yaxes(
         tickprefix="₹",
-        tickformat="~s",
+        tickformat=",.0f",
         showgrid=True,
         gridcolor=GRID_LIGHT,
     )
@@ -1558,7 +1544,7 @@ def _discount_sales_scatter(
         "Average Discount %",
         "Quantity",
         "Revenue",
-        "Product",
+        "Item Code",
     }
 
     if not required.issubset(dataframe.columns):
@@ -1623,7 +1609,7 @@ def _discount_sales_scatter(
                 "opacity": 0.70,
             },
             customdata=plot[
-                ["Product", "Revenue"]
+                ["Item Code", "Revenue"]
             ].astype(str).values.tolist(),
             hovertemplate=(
                 "<b>%{customdata[0]}</b><br>"
@@ -1724,7 +1710,7 @@ def _highest_discounted_table(
 
     for _, row in dataframe.iterrows():
         rank = int(safe_float(row.get("Rank")))
-        product = safe_text(row.get("Product"))
+        item_code = safe_text(row.get("Item Code"))
         revenue = safe_float(row.get("Revenue"))
         discount = safe_float(
             row.get("Average Discount %")
@@ -1735,7 +1721,7 @@ def _highest_discounted_table(
             "<td>"
             f'<span class="pricing-rank">{rank}</span>'
             "</td>"
-            f"<td>{escape(product)}</td>"
+            f"<td>{escape(item_code)}</td>"
             f"<td>{escape(format_currency(revenue))}</td>"
             f"<td>{escape(format_percentage(discount))}</td>"
             "</tr>"
@@ -1745,7 +1731,7 @@ def _highest_discounted_table(
         '<table class="pricing-table">'
         "<thead><tr>"
         "<th>#</th>"
-        "<th>Product</th>"
+        "<th>Item Code</th>"
         "<th>Revenue</th>"
         "<th>Avg Discount</th>"
         "</tr></thead>"
@@ -1864,7 +1850,7 @@ def render_product_lookup(
 
     row = details.iloc[0]
 
-    product = safe_text(row.get("Product"))
+    product_name = safe_text(row.get("Product"))
     quantity = safe_float(row.get("Quantity"))
     revenue = safe_float(row.get("Revenue"))
     selling_price = safe_float(
@@ -1877,10 +1863,10 @@ def render_product_lookup(
     profile_html = (
         '<div class="pricing-profile">'
         f'<div class="pricing-profile-title">'
-        f"{escape(product)}"
+        f"{escape(selected_code)}"
         "</div>"
         '<div class="pricing-profile-subtitle">'
-        f"Item Code: {escape(selected_code)}"
+        f"Product: {escape(product_name)}"
         "</div>"
         '<div class="pricing-profile-grid">'
         '<div class="pricing-profile-metric">'
@@ -1961,6 +1947,7 @@ def render_pricing_dashboard(
     latest_date = SalesQueries.get_latest_posting_date()
 
     render_header(latest_date)
+    render_category_filter()
     render_executive_kpis(engine)
 
     # ========================================================

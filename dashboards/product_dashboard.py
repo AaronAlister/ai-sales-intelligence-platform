@@ -30,6 +30,8 @@ from dashboards.components.theme import (
 from engines.product_engine import ProductEngine
 from database.queries import SalesQueries
 
+from utils.category_filter import render_category_filter
+from utils.formatters import format_inr, format_indian_number
 
 # ============================================================
 # DESIGN SYSTEM
@@ -58,39 +60,26 @@ SHADOW = "0 12px 32px rgba(5, 57, 70, 0.08)"
 # ============================================================
 
 def format_currency(value: float) -> str:
-    """Format Indian currency using compact business notation."""
+    """Format currency using the shared Indian-numbering formatter."""
 
-    numeric_value = float(value)
-    absolute_value = abs(numeric_value)
-    sign = "-" if numeric_value < 0 else ""
-
-    if absolute_value >= 1_000_000_000:
-        return f"{sign}₹{absolute_value / 1_000_000_000:.2f}B"
-
-    if absolute_value >= 1_000_000:
-        return f"{sign}₹{absolute_value / 1_000_000:.2f}M"
-
-    if absolute_value >= 1_000:
-        return f"{sign}₹{absolute_value / 1_000:.2f}K"
-
-    return f"{sign}₹{absolute_value:,.0f}"
+    return format_inr(value, decimals=2, compact=True)
 
 
 def format_number(value: float) -> str:
-    """Format counts and quantities."""
+    """Format counts and quantities using Indian comma grouping."""
 
-    numeric_value = float(value)
-
-    if numeric_value.is_integer():
-        return f"{int(numeric_value):,}"
-
-    return f"{numeric_value:,.1f}"
-
+    return format_indian_number(value, decimals=1)
 
 def format_percentage(value: float) -> str:
     """Format a percentage."""
 
     return f"{float(value):.2f}%"
+
+
+def format_share_percentage(value: float) -> str:
+    """Format small contribution percentages with four decimal places."""
+
+    return f"{float(value):.4f}%"
 
 
 def safe_float(
@@ -656,60 +645,6 @@ def inject_product_css() -> None:
         }}
 
         /* ==================================================
-           ABC CARDS
-           ================================================== */
-
-        .product-abc-grid {{
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 14px;
-            margin-top: 18px;
-        }}
-
-        .product-abc-card {{
-            padding: 18px;
-
-            border-radius: 16px;
-
-            background: rgba(255,255,255,0.98);
-
-            border: 1px solid #CFE7EB;
-
-            box-shadow:
-                0 8px 24px
-                rgba(5,57,70,0.09);
-        }}
-
-        .product-abc-label {{
-            color: #0794A5;
-
-            font-size: 0.62rem;
-            font-weight: 900;
-
-            letter-spacing: 0.16em;
-        }}
-
-        .product-abc-value {{
-            color: {TEXT};
-
-            font-size: 1.65rem;
-            font-weight: 900;
-
-            letter-spacing: -0.04em;
-
-            margin-top: 5px;
-        }}
-
-        .product-abc-note {{
-            color: {MUTED};
-
-            font-size: 0.68rem;
-            line-height: 1.45;
-
-            margin-top: 5px;
-        }}
-
-        /* ==================================================
            PROFILE
            ================================================== */
 
@@ -935,10 +870,6 @@ def inject_product_css() -> None:
                 grid-template-columns: 1fr;
             }}
 
-            .product-abc-grid {{
-                grid-template-columns: 1fr;
-            }}
-
             .product-profile-metrics {{
                 grid-template-columns: 1fr;
             }}
@@ -952,6 +883,134 @@ def inject_product_css() -> None:
             .product-profile-metric:last-child {{
                 border-bottom: none;
             }}
+        }}
+
+        /* ==================================================
+           ABC TABLE HEADING (dark section)
+           ================================================== */
+
+        .abc-table-heading {{
+            margin: 1.5rem 0 1rem;
+        }}
+
+        .abc-table-title {{
+            color: #FFFFFF !important;
+            font-size: 1.65rem;
+            font-weight: 800;
+            letter-spacing: -0.035em;
+        }}
+
+        .abc-table-subtitle {{
+            color: rgba(255,255,255,0.82) !important;
+            font-size: 0.88rem;
+            margin-top: 6px;
+        }}
+
+        /* ==================================================
+           ABC CARD CONTAINERS
+           ================================================== */
+
+        .st-key-abc-card-a,
+        .st-key-abc-card-b,
+        .st-key-abc-card-c {{
+            background: #FFFFFF !important;
+            border: 1px solid #D7E8EC !important;
+            border-radius: 18px !important;
+            padding: 10px !important;
+            min-height: 155px !important;
+            box-shadow: 0 8px 24px rgba(5,57,70,0.10) !important;
+            transition: all 0.2s ease;
+        }}
+
+        .st-key-abc-card-a button,
+        .st-key-abc-card-b button,
+        .st-key-abc-card-c button {{
+            width: 100% !important;
+            min-height: 125px !important;
+            border: none !important;
+            border-radius: 12px !important;
+            background: #FFFFFF !important;
+            color: #075D6D !important;
+            font-size: 1rem !important;
+            font-weight: 700 !important;
+            line-height: 1.9 !important;
+            text-align: center !important;
+            justify-content: center !important;
+            white-space: pre-line !important;
+            box-shadow: none !important;
+        }}
+
+        .st-key-abc-card-a button[kind="primary"],
+        .st-key-abc-card-b button[kind="primary"],
+        .st-key-abc-card-c button[kind="primary"] {{
+            background: linear-gradient(135deg, #087C8A, #11AFC1) !important;
+            color: #FFFFFF !important;
+            border: 2px solid #FFFFFF !important;
+            box-shadow: 0 0 0 2px #11AFC1,
+                        0 8px 24px rgba(17,175,193,0.22) !important;
+        }}
+
+        .st-key-abc-card-a button[kind="primary"] *,
+        .st-key-abc-card-b button[kind="primary"] *,
+        .st-key-abc-card-c button[kind="primary"] * {{
+            color: #FFFFFF !important;
+        }}
+
+        /* ==================================================
+           CLEAR ABC SELECTION BUTTON
+           ================================================== */
+
+        .st-key-clear_abc_selection button {{
+            background: #FFFFFF !important;
+            color: #075D6D !important;
+            border: 2px solid #11AFC1 !important;
+            border-radius: 10px !important;
+
+            font-family: "Arial", sans-serif !important;
+            font-size: 0.85rem !important;
+            font-weight: 800 !important;
+            letter-spacing: 0.04em !important;
+
+            min-height: 42px !important;
+            padding: 0.45rem 1.1rem !important;
+
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12) !important;
+            transition: all 0.2s ease !important;
+        }}
+
+        .st-key-clear_abc_selection button:hover {{
+            background: #11AFC1 !important;
+            color: #FFFFFF !important;
+            border-color: #FFFFFF !important;
+            transform: translateY(-2px);
+        }}
+
+        .st-key-clear_abc_selection button p {{
+            color: inherit !important;
+            font-weight: 800 !important;
+        }}
+
+        .st-key-product_returns_section [data-testid="stCaption"],
+        .st-key-product_returns_section [data-testid="stCaption"] p {{
+            color: #FFFFFF !important;
+            font-weight: 500 !important;
+            font-size: 0.78rem !important;
+            opacity: 0.9 !important;
+        }}
+
+        /* ==================================================
+           PRODUCT RETURNS CAPTION
+           ================================================== */
+
+        .product-returns-caption {{
+            color: #FFFFFF !important;
+            font-family: Arial, sans-serif !important;
+            font-size: 0.82rem !important;
+            font-weight: 600 !important;
+            line-height: 1.6 !important;
+            opacity: 1 !important;
+            margin: 12px 0 0 !important;
+            padding: 4px 0 !important;
         }}
 
         </style>
@@ -1226,11 +1285,11 @@ def render_kpis(
         '<section class="product-executive-summary">'
 
         '<div class="product-executive-kicker">'
-        'Product Portfolio'
+        'Product Pulse'
         '</div>'
 
         '<div class="product-executive-title">'
-        'Executive KPIs'
+        'How is the portfolio performing?'
         '</div>'
 
         '<div class="product-executive-description">'
@@ -1269,7 +1328,7 @@ def _product_bar_figure(
         )
 
     if (
-        "item_name" not in dataframe.columns
+        "item_code" not in dataframe.columns
         or value_column not in dataframe.columns
     ):
         return _empty_figure(
@@ -1291,7 +1350,7 @@ def _product_bar_figure(
 
     labels = [
         str(value)
-        for value in plot["item_name"].tolist()
+        for value in plot["item_code"].tolist()
     ]
 
     values = [
@@ -1346,7 +1405,7 @@ def _product_bar_figure(
 
     figure.update_xaxes(
         tickprefix="₹" if currency else "",
-        tickformat="~s",
+        tickformat=",.0f",
         tickfont={
             "family": "Arial, sans-serif",
             "size": 10,
@@ -1369,134 +1428,134 @@ def _product_bar_figure(
 
 
 # ============================================================
-# PRODUCT PERFORMANCE
+# RETURNS (Return Risk)
 # ============================================================
 
-def render_product_performance(
+def _return_impact_figure(
     engine: ProductEngine,
-) -> None:
-    """Render top product performance rankings."""
+    dark: bool = False,
+) -> go.Figure:
+    """Rank products by actual returned units (bar chart)."""
 
-    top_selling = engine.top_selling_products(5)
-    top_revenue = engine.highest_revenue_products(5)
+    summary = engine.product_summary.copy()
 
-    st.markdown(
-        '<div class="product-chart-grid">',
-        unsafe_allow_html=True,
+    if summary.empty:
+        return _empty_figure(
+            "Return impact data is not available.",
+            340,
+        )
+
+    summary["quantity"] = pd.to_numeric(
+        summary["quantity"],
+        errors="coerce",
+    ).fillna(0.0)
+
+    summary["returned_quantity"] = pd.to_numeric(
+        summary["returned_quantity"],
+        errors="coerce",
+    ).fillna(0.0)
+
+    summary["return_rate"] = pd.to_numeric(
+        summary["return_rate"],
+        errors="coerce",
+    ).fillna(0.0)
+
+    # Minimum threshold prevents very low-volume products
+    # from dominating the ranking on one or two returned units.
+    data = summary[
+        (summary["quantity"] >= 20)
+        & (summary["returned_quantity"] > 0)
+    ].copy()
+
+    if data.empty:
+        return _empty_figure(
+            "Return impact data is not available.",
+            340,
+        )
+
+    data = (
+        data
+        .nlargest(5, "returned_quantity")
+        .sort_values("returned_quantity", ascending=True)
+        .reset_index(drop=True)
     )
 
-    st.markdown(
-        '<article class="product-chart-card">'
-        '<div class="product-chart-header">'
-        '<div>'
-        '<div class="product-chart-title">'
-        'Top Selling Products'
-        '</div>'
-        '<div class="product-chart-description">'
-        'Products generating the highest unit volume'
-        '</div>'
-        '</div>'
-        '<div class="product-chart-badge">Units</div>'
-        '</div>',
-        unsafe_allow_html=True,
+    labels = data["item_code"].astype(str).tolist()
+
+    returned_values = [
+        safe_float(value)
+        for value in data["returned_quantity"].tolist()
+    ]
+
+    customdata = data[
+        ["quantity", "return_rate"]
+    ].to_numpy()
+
+    axis_color = AXIS_LIGHT if dark else TEXT
+
+    figure = go.Figure(
+        go.Bar(
+            x=returned_values,
+            y=labels,
+            orientation="h",
+            marker={
+                "color": AQUA,
+                "line": {
+                    "color": "#FFFFFF",
+                    "width": 0.7,
+                },
+            },
+            text=[
+                format_number(safe_float(value))
+                for value in returned_values
+            ],
+            textposition="outside",
+            textfont={
+                "family": "Arial, sans-serif",
+                "size": 11,
+                "color": axis_color,
+            },
+            cliponaxis=False,
+            customdata=customdata,
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Units returned: %{x:,.0f}<br>"
+                "Units sold: %{customdata[0]:,.0f}<br>"
+                "Return rate: %{customdata[1]:.2f}%"
+                "<extra></extra>"
+            ),
+        )
     )
 
-    st.plotly_chart(
-        _product_bar_figure(
-            top_selling,
-            "quantity",
-            "Units",
-        ),
-        use_container_width=True,
-        config={"displayModeBar": False},
+    figure.update_layout(
+        **_chart_layout(340, dark=dark),
     )
 
-    st.markdown(
-        '</article>',
-        unsafe_allow_html=True,
+    figure.update_xaxes(
+        title_text="Units returned",
+        tickformat=",.0f",
+        color=axis_color,
+        rangemode="tozero",
     )
 
-    st.markdown(
-        '<article class="product-chart-card">'
-        '<div class="product-chart-header">'
-        '<div>'
-        '<div class="product-chart-title">'
-        'Top Revenue Products'
-        '</div>'
-        '<div class="product-chart-description">'
-        'Products generating the highest gross revenue'
-        '</div>'
-        '</div>'
-        '<div class="product-chart-badge">Revenue</div>'
-        '</div>',
-        unsafe_allow_html=True,
+    figure.update_yaxes(
+        showgrid=False,
+        automargin=True,
+        color=axis_color,
     )
 
-    st.plotly_chart(
-        _product_bar_figure(
-            top_revenue,
-            "revenue",
-            "Revenue",
-            currency=True,
-        ),
-        use_container_width=True,
-        config={"displayModeBar": False},
-    )
+    return figure
 
-    st.markdown(
-        '</article>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-
-
-# ============================================================
-# RETURNS
-# ============================================================
 
 def render_returns(
     engine: ProductEngine,
 ) -> None:
-    """Render return risk analytics."""
+    """Render return risk analytics (return value + return impact)."""
 
-    returned = engine.highest_returned_products(5)
     return_value = engine.highest_return_value_products(5)
-    return_rate = engine.return_rate_by_product(5)
 
     st.markdown(
         '<div class="product-chart-grid">',
-        unsafe_allow_html=True,
-    )
-
-    st.markdown(
-        '<article class="product-chart-card">'
-        '<div class="product-chart-header">'
-        '<div>'
-        '<div class="product-chart-title">'
-        'Most Returned Products'
-        '</div>'
-        '<div class="product-chart-description">'
-        'Products generating the highest returned quantity'
-        '</div>'
-        '</div>'
-        '<div class="product-chart-badge">Returns</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-
-    st.plotly_chart(
-        _product_bar_figure(
-            returned,
-            "returned_quantity",
-            "Returned units",
-            dark=True,
-        ),
-        use_container_width=True,
-        config={"displayModeBar": False},
-    )
-
-    st.markdown(
-        '</article>',
         unsafe_allow_html=True,
     )
 
@@ -1529,8 +1588,7 @@ def render_returns(
     )
 
     st.markdown(
-        '</article>'
-        '</div>',
+        '</article>',
         unsafe_allow_html=True,
     )
 
@@ -1539,43 +1597,35 @@ def render_returns(
         '<div class="product-chart-header">'
         '<div>'
         '<div class="product-chart-title">'
-        'Highest Return Rate'
+        'Products with Highest Return Impact'
         '</div>'
         '<div class="product-chart-description">'
-        'Returned units as a percentage of units sold'
+        'Products ranked by actual returned units'
         '</div>'
         '</div>'
-        '<div class="product-chart-badge">Rate</div>'
+        '<div class="product-chart-badge">Risk</div>'
         '</div>',
         unsafe_allow_html=True,
     )
 
-    figure = _product_bar_figure(
-        return_rate,
-        "return_rate",
-        "Return rate",
-        dark=True,
-    )
-
-    figure.update_xaxes(
-        ticksuffix="%",
-        tickformat=".0f",
-    )
-
     st.plotly_chart(
-        figure,
+        _return_impact_figure(
+            engine,
+            dark=True,
+        ),
         use_container_width=True,
         config={"displayModeBar": False},
     )
 
     st.markdown(
-        '</article>',
+        '</article>'
+        '</div>',
         unsafe_allow_html=True,
     )
 
 
 # ============================================================
-# GROWTH
+# GROWTH (Growth & Decline)
 # ============================================================
 
 def _growth_dataframe(
@@ -1603,11 +1653,11 @@ def _growth_dataframe(
 
     current = monthly[
         monthly["month"].astype(str).eq(current_month)
-    ].copy()
+    ][["item_code", "quantity", "revenue"]].copy()
 
     previous = monthly[
         monthly["month"].astype(str).eq(previous_month)
-    ].copy()
+    ][["item_code", "quantity", "revenue"]].copy()
 
     previous = previous.rename(
         columns={
@@ -1616,144 +1666,137 @@ def _growth_dataframe(
         }
     )
 
-    current = current.merge(
-        previous[
-            [
-                "item_code",
-                "previous_quantity",
-                "previous_revenue",
-            ]
-        ],
+    # Outer join so that products which sold last month but nothing
+    # this month are still included (with quantity 0). Without this
+    # a full stop-in-sales would silently vanish from the decline
+    # ranking, which is precisely the signal we want to surface.
+    merged = previous.merge(
+        current,
         on="item_code",
-        how="left",
+        how="outer",
     )
 
-    current["previous_quantity"] = (
-        pd.to_numeric(
-            current["previous_quantity"],
+    for column in (
+        "previous_quantity",
+        "previous_revenue",
+        "quantity",
+        "revenue",
+    ):
+        merged[column] = pd.to_numeric(
+            merged[column],
             errors="coerce",
-        )
-        .fillna(0.0)
+        ).fillna(0.0)
+
+    merged["quantity_change"] = (
+        merged["quantity"]
+        - merged["previous_quantity"]
     )
 
-    current["previous_revenue"] = (
-        pd.to_numeric(
-            current["previous_revenue"],
-            errors="coerce",
-        )
-        .fillna(0.0)
+    merged["revenue_change"] = (
+        merged["revenue"]
+        - merged["previous_revenue"]
     )
 
-    current["quantity"] = pd.to_numeric(
-        current["quantity"],
-        errors="coerce",
-    ).fillna(0.0)
-
-    current["revenue"] = pd.to_numeric(
-        current["revenue"],
-        errors="coerce",
-    ).fillna(0.0)
-
-    current["quantity_change"] = (
-        current["quantity"]
-        - current["previous_quantity"]
-    )
-
-    current["revenue_change"] = (
-        current["revenue"]
-        - current["previous_revenue"]
-    )
-
-    current["quantity_growth"] = (
-        current["quantity_change"]
-        / current["previous_quantity"]
+    merged["quantity_growth"] = (
+        merged["quantity_change"]
+        / merged["previous_quantity"]
         * 100.0
     )
 
-    current["quantity_growth"] = (
-        current["quantity_growth"]
+    merged["quantity_growth"] = (
+        merged["quantity_growth"]
         .replace([float("inf"), -float("inf")], 0.0)
         .fillna(0.0)
     )
 
-    current["revenue_growth"] = (
-        current["revenue_change"]
-        / current["previous_revenue"]
+    merged["revenue_growth"] = (
+        merged["revenue_change"]
+        / merged["previous_revenue"]
         * 100.0
     )
 
-    current["revenue_growth"] = (
-        current["revenue_growth"]
+    merged["revenue_growth"] = (
+        merged["revenue_growth"]
         .replace([float("inf"), -float("inf")], 0.0)
         .fillna(0.0)
     )
 
-    return current
+    return merged
 
 
-def _growth_chart(
+def _comparison_chart(
     dataframe: pd.DataFrame,
-    value_column: str,
-    label: str,
-    suffix: str = "",
-    currency: bool = False,
 ) -> go.Figure:
-    """Build a growth ranking chart."""
+    """Compare previous and current month product sales."""
 
     if dataframe.empty:
         return _empty_figure(
-            "Growth data is not available.",
+            "Product comparison data is not available.",
             300,
         )
 
     plot = dataframe.head(5).copy()
 
-    plot[value_column] = pd.to_numeric(
-        plot[value_column],
-        errors="coerce",
-    ).fillna(0.0)
-
     plot = plot.sort_values(
-        by=value_column,
+        "quantity_growth",
         ascending=True,
     )
 
-    values = [
+    labels = plot["item_code"].astype(str).tolist()
+
+    previous_values = [
         safe_float(value)
-        for value in plot[value_column].tolist()
+        for value in plot["previous_quantity"].tolist()
     ]
 
-    labels = [
-        str(value)
-        for value in plot["item_name"].tolist()
+    current_values = [
+        safe_float(value)
+        for value in plot["quantity"].tolist()
     ]
 
-    if currency:
-        texts = [
-            format_currency(value)
-            for value in values
-        ]
-        hover = (
-            f"<b>%{{y}}</b><br>{label}: ₹%{{x:,.0f}}"
-            "<extra></extra>"
+    changes = [
+        current - previous
+        for previous, current in zip(
+            previous_values,
+            current_values,
         )
-    else:
-        texts = [
-            f"{value:+.1f}{suffix}"
-            for value in values
-        ]
-        hover = (
-            f"<b>%{{y}}</b><br>{label}: %{{x:.2f}}{suffix}"
-            "<extra></extra>"
-        )
+    ]
 
-    figure = go.Figure(
+    percentages = [
+        safe_float(value)
+        for value in plot["quantity_growth"].tolist()
+    ]
+
+    customdata = [
+        [previous, change, percentage]
+        for previous, change, percentage in zip(
+            previous_values,
+            changes,
+            percentages,
+        )
+    ]
+
+    hover_template = (
+        "<b>%{y}</b><br>"
+        "Previous month: %{customdata[0]:,.0f} units<br>"
+        "Current month: %{x:,.0f} units<br>"
+        "Unit change: %{customdata[1]:+,.0f}<br>"
+        "Percentage change: %{customdata[2]:+.1f}%"
+        "<extra></extra>"
+    )
+
+    figure = go.Figure()
+
+    figure.add_trace(
         go.Bar(
-            x=values,
+            x=previous_values,
             y=labels,
             orientation="h",
-            marker_color=AQUA,
-            text=texts,
+            name="Previous month",
+            marker_color="#B8CCD3",
+            customdata=customdata,
+            hovertemplate=hover_template,
+            text=[format_number(value) for value in previous_values],
             textposition="outside",
             textfont={
                 "family": "Arial, sans-serif",
@@ -1761,7 +1804,26 @@ def _growth_chart(
                 "color": TEXT,
             },
             cliponaxis=False,
-            hovertemplate=hover,
+        )
+    )
+
+    figure.add_trace(
+        go.Bar(
+            x=current_values,
+            y=labels,
+            orientation="h",
+            name="Current month",
+            marker_color=AQUA,
+            customdata=customdata,
+            hovertemplate=hover_template,
+            text=[format_number(value) for value in current_values],
+            textposition="outside",
+            textfont={
+                "family": "Arial, sans-serif",
+                "size": 10,
+                "color": TEXT,
+            },
+            cliponaxis=False,
         )
     )
 
@@ -1769,9 +1831,34 @@ def _growth_chart(
         **_chart_layout(300)
     )
 
+    figure.update_layout(
+        barmode="group",
+        bargap=0.25,
+        bargroupgap=0.10,
+        showlegend=True,
+        legend={
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.02,
+            "xanchor": "right",
+            "x": 1.0,
+            "font": {
+                "family": "Arial, sans-serif",
+                "size": 10,
+                "color": TEXT,
+            },
+        },
+    )
+
     figure.update_xaxes(
-        ticksuffix=suffix,
-        tickformat=".0f",
+        tickformat=",.0f",
+        range=[
+            0,
+            max(
+                previous_values + current_values,
+                default=1,
+            ) * 1.20,
+        ],
     )
 
     figure.update_yaxes(
@@ -1782,10 +1869,182 @@ def _growth_chart(
     return figure
 
 
+def _decline_impact_chart(
+    dataframe: pd.DataFrame,
+) -> go.Figure:
+    """Show absolute unit losses for the fastest-declining products."""
+
+    if dataframe.empty:
+        return _empty_figure("No declining products found.", 300)
+
+    plot = dataframe.copy()
+
+    plot["units_lost"] = (
+        plot["previous_quantity"] - plot["quantity"]
+    ).clip(lower=0)
+
+    plot = plot[plot["units_lost"] > 0].copy()
+
+    if plot.empty:
+        return _empty_figure("No unit losses found.", 300)
+
+    plot = plot.sort_values("units_lost", ascending=True)
+
+    figure = go.Figure(
+        go.Bar(
+            x=plot["units_lost"],
+            y=plot["item_code"].astype(str),
+            orientation="h",
+            marker_color=AQUA,
+            text=plot["units_lost"].map(
+                lambda value: f"{value:,.0f}"
+            ),
+            textposition="outside",
+            customdata=plot[
+                ["previous_quantity", "quantity", "quantity_growth"]
+            ].to_numpy(),
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Units lost: %{x:,.0f}<br>"
+                "Previous month: %{customdata[0]:,.0f}<br>"
+                "Current month: %{customdata[1]:,.0f}<br>"
+                "Decline: %{customdata[2]:.1f}%"
+                "<extra></extra>"
+            ),
+        )
+    )
+
+    figure.update_layout(**_chart_layout(300))
+
+    figure.update_xaxes(
+        title_text="Units lost",
+        title_font=dict(color="#000000", size=12),
+        title_standoff=12,
+        rangemode="tozero",
+    )
+
+    figure.update_yaxes(showgrid=False, automargin=True)
+
+    return figure
+
+
+def _revenue_decline_chart(
+    dataframe: pd.DataFrame,
+) -> go.Figure:
+    """Show absolute revenue losses for declining products."""
+
+    if dataframe.empty:
+        return _empty_figure(
+            "No revenue decline data is available.",
+            300,
+        )
+
+    plot = dataframe.copy()
+
+    plot["revenue_lost"] = (
+        plot["previous_revenue"] - plot["revenue"]
+    ).clip(lower=0)
+
+    plot = (
+        plot.nlargest(5, "revenue_lost")
+        .sort_values("revenue_lost", ascending=True)
+    )
+
+    customdata = plot[
+        ["previous_revenue", "revenue", "revenue_growth"]
+    ].to_numpy()
+
+    figure = go.Figure(
+        go.Bar(
+            x=plot["revenue_lost"],
+            y=plot["item_code"].astype(str),
+            orientation="h",
+            marker_color=AQUA,
+            text=plot["revenue_lost"].map(format_currency),
+            textposition="outside",
+            cliponaxis=False,
+            customdata=customdata,
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Revenue lost: ₹%{x:,.0f}<br>"
+                "Previous revenue: ₹%{customdata[0]:,.0f}<br>"
+                "Current revenue: ₹%{customdata[1]:,.0f}<br>"
+                "Revenue change: %{customdata[2]:+.1f}%"
+                "<extra></extra>"
+            ),
+        )
+    )
+
+    figure.update_layout(**_chart_layout(300))
+
+    figure.update_xaxes(
+        title_text="Revenue lost (₹)",
+        title_font=dict(color="#000000", size=12),
+        tickprefix="₹",
+        tickformat=",.0f",
+        rangemode="tozero",
+    )
+
+    figure.update_yaxes(
+        showgrid=False,
+        automargin=True,
+    )
+
+    return figure
+
+
+def _new_sellers_chart(
+    dataframe: pd.DataFrame,
+) -> go.Figure:
+    """Show newly selling products (no previous-month sales)."""
+
+    if dataframe.empty:
+        return _empty_figure(
+            "No newly selling products found.",
+            300,
+        )
+
+    plot = dataframe.nlargest(5, "quantity").copy()
+    plot = plot.sort_values("quantity", ascending=True)
+
+    figure = go.Figure(
+        go.Bar(
+            x=plot["quantity"],
+            y=plot["item_code"].astype(str),
+            orientation="h",
+            marker_color=AQUA,
+            text=plot["quantity"].map(
+                lambda value: f"{value:,.0f}"
+            ),
+            textposition="outside",
+            customdata=plot[["revenue"]].to_numpy(),
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Units sold: %{x:,.0f}<br>"
+                "Revenue: ₹%{customdata[0]:,.0f}"
+                "<extra></extra>"
+            ),
+        )
+    )
+
+    figure.update_layout(**_chart_layout(300))
+
+    figure.update_xaxes(
+        title_text="Units sold (current month)",
+        title_font=dict(color="#000000", size=12),
+        title_standoff=12,
+        rangemode="tozero",
+    )
+
+    figure.update_yaxes(showgrid=False, automargin=True)
+
+    return figure
+
+
 def render_growth(
     engine: ProductEngine,
 ) -> None:
-    """Render month-over-month product growth."""
+    """Render month-over-month growth and decline."""
 
     growth = _growth_dataframe(engine)
 
@@ -1796,8 +2055,10 @@ def render_growth(
         )
         return
 
+    # Include every product with previous-month sales.
+    # No minimum sales threshold.
     valid_growth = growth[
-        growth["previous_quantity"] >= 20
+        growth["previous_quantity"] > 0
     ].copy()
 
     fastest = (
@@ -1807,107 +2068,136 @@ def render_growth(
     )
 
     declining = (
-        valid_growth
-        .nsmallest(5, "quantity_growth")
+        valid_growth[
+            valid_growth["revenue_change"] < 0
+        ]
+        .nsmallest(5, "revenue_change")
         .reset_index(drop=True)
     )
 
-    volume = (
-        growth
-        .nlargest(5, "quantity_change")
-        .reset_index(drop=True)
-    )
+    # Newly selling products: no previous-month sales, but they
+    # did sell this month. Their growth percentage is mathematically
+    # undefined (division by zero), so they are surfaced separately
+    # instead of being mixed into the growth ranking.
+    new_products = growth[
+        (growth["previous_quantity"] == 0)
+        & (growth["quantity"] > 0)
+    ].copy()
 
-    revenue = (
-        growth
-        .nlargest(5, "revenue_change")
+    new_products = (
+        new_products
+        .nlargest(5, "quantity")
         .reset_index(drop=True)
     )
 
     charts = [
         (
             "Fastest Growing",
-            "Highest percentage increase in units sold",
-            _growth_chart(
-                fastest,
-                "quantity_growth",
-                "Growth",
-                "%",
-            ),
-        ),
-        (
-            "Fastest Declining",
-            "Largest percentage decline in units sold",
-            _growth_chart(
-                declining,
-                "quantity_growth",
-                "Decline",
-                "%",
-            ),
-        ),
-        (
-            "Biggest Volume Growth",
-            "Largest increase in units sold",
-            _growth_chart(
-                volume,
-                "quantity_change",
-                "Unit change",
-            ),
-        ),
-        (
-            "Biggest Revenue Growth",
-            "Largest increase in revenue",
-            _growth_chart(
-                revenue,
-                "revenue_change",
-                "Revenue change",
-                currency=True,
-            ),
+            "Previous month vs current month units sold",
+            _comparison_chart(fastest),
         ),
     ]
 
-    for index in range(0, len(charts), 2):
+    st.markdown(
+        '<div class="product-chart-grid">',
+        unsafe_allow_html=True,
+    )
+
+    for title, description, figure in charts:
         st.markdown(
-            '<div class="product-chart-grid">',
+            '<article class="product-chart-card">'
+            '<div class="product-chart-header">'
+            '<div>'
+            f'<div class="product-chart-title">'
+            f'{escape(title)}'
+            '</div>'
+            f'<div class="product-chart-description">'
+            f'{escape(description)}'
+            '</div>'
+            '</div>'
+            '<div class="product-chart-badge">MoM</div>'
+            '</div>',
             unsafe_allow_html=True,
         )
 
-        for title, description, figure in charts[index:index + 2]:
-            st.markdown(
-                '<article class="product-chart-card">'
-                '<div class="product-chart-header">'
-                '<div>'
-                f'<div class="product-chart-title">'
-                f'{escape(title)}'
-                '</div>'
-                f'<div class="product-chart-description">'
-                f'{escape(description)}'
-                '</div>'
-                '</div>'
-                '<div class="product-chart-badge">MoM</div>'
-                '</div>',
-                unsafe_allow_html=True,
-            )
-
-            st.plotly_chart(
-                figure,
-                use_container_width=True,
-                config={"displayModeBar": False},
-            )
-
-            st.markdown(
-                '</article>',
-                unsafe_allow_html=True,
-            )
+        st.plotly_chart(
+            figure,
+            use_container_width=True,
+            config={"displayModeBar": False},
+        )
 
         st.markdown(
+            '</article>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown(
+        '<article class="product-chart-card">'
+        '<div class="product-chart-header">'
+        '<div>'
+        '<div class="product-chart-title">'
+        'Fastest Declining'
+        '</div>'
+        '<div class="product-chart-description">'
+        'Products ranked by month-over-month revenue lost'
+        '</div>'
+        '</div>'
+        '<div class="product-chart-badge">MoM</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    if declining.empty:
+        st.info("No products experienced a revenue decline.")
+    else:
+        st.plotly_chart(
+            _revenue_decline_chart(declining),
+            use_container_width=True,
+            config={"displayModeBar": False},
+        )
+
+    st.markdown(
+        '</article>',
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Newly Selling — rendered only when such products exist.
+    if not new_products.empty:
+        st.markdown(
+            '<article class="product-chart-card">'
+            '<div class="product-chart-header">'
+            '<div>'
+            '<div class="product-chart-title">'
+            'Newly Selling'
+            '</div>'
+            '<div class="product-chart-description">'
+            'Products with no previous-month sales but sales this month'
+            '</div>'
+            '</div>'
+            '<div class="product-chart-badge">New</div>'
             '</div>',
+            unsafe_allow_html=True,
+        )
+
+        st.plotly_chart(
+            _new_sellers_chart(new_products),
+            use_container_width=True,
+            config={"displayModeBar": False},
+        )
+
+        st.markdown(
+            '</article>',
             unsafe_allow_html=True,
         )
 
 
 # ============================================================
-# CONTRIBUTION + ABC
+# CONTRIBUTION + ABC (Revenue Concentration)
 # ============================================================
 
 def _pareto_figure(
@@ -2045,48 +2335,137 @@ def render_contribution(
         unsafe_allow_html=True,
     )
 
-    cards = []
+    # ==================================================
+    # ABC CLASS SELECTION (clickable cards)
+    # ==================================================
 
-    for abc_class in ("A", "B", "C"):
+    selected_class = st.session_state.get(
+        "selected_abc_class", ""
+    )
+
+    columns = st.columns(3)
+
+    for column, abc_class in zip(
+        columns,
+        ("A", "B", "C"),
+    ):
         row = abc[
             abc["abc_class"].astype(str).eq(abc_class)
         ]
 
-        if row.empty:
-            count = 0.0
-            share = 0.0
-        else:
-            count = safe_float(
-                row.iloc[0]["product_count"]
-            )
-            share = safe_float(
-                row.iloc[0]["net_revenue_share"]
+        count = (
+            safe_float(row.iloc[0]["product_count"])
+            if not row.empty else 0.0
+        )
+
+        share = (
+            safe_float(row.iloc[0]["net_revenue_share"])
+            if not row.empty else 0.0
+        )
+
+        with column:
+            with st.container(
+                key=f"abc-card-{abc_class.lower()}"
+            ):
+                if st.button(
+                    (
+                        f"CLASS {abc_class}\n"
+                        f"{format_number(count)} products\n"
+                        f"{format_percentage(share)} of net revenue"
+                    ),
+                    key=f"abc_class_{abc_class}",
+                    type=(
+                        "primary"
+                        if selected_class == abc_class
+                        else "secondary"
+                    ),
+                    use_container_width=True,
+                ):
+                    st.session_state["selected_abc_class"] = abc_class
+                    st.rerun()
+
+    # ==================================================
+    # DISPLAY SELECTED CLASS PRODUCTS
+    # ==================================================
+
+    if selected_class:
+
+        products = engine.products_by_class(selected_class)
+
+        products = products.sort_values(
+            "net_revenue",
+            ascending=False,
+        ).reset_index(drop=True)
+
+        heading_col, clear_col = st.columns([5, 1])
+
+        with heading_col:
+            st.markdown(
+                f"""
+                <div class="abc-table-heading">
+                    <div>
+                        <div class="abc-table-title">
+                            Class {escape(selected_class)} Products
+                        </div>
+                        <div class="abc-table-subtitle">
+                            {len(products):,} products ranked by net revenue
+                        </div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
 
-        cards.append(
-            (
-                '<div class="product-abc-card">'
-                f'<div class="product-abc-label">'
-                f'CLASS {abc_class}'
-                '</div>'
-                f'<div class="product-abc-value">'
-                f'{format_number(count)}'
-                '</div>'
-                '<div class="product-abc-note">'
-                'products contributing '
-                f'<strong>{format_percentage(share)}</strong>'
-                ' of net revenue'
-                '</div>'
-                '</div>'
+        with clear_col:
+            if st.button(
+                "Clear",
+                key="clear_abc_selection",
+                use_container_width=True,
+            ):
+                st.session_state["selected_abc_class"] = ""
+                st.rerun()
+
+        display_products = products[
+            [
+                "item_code",
+                "net_revenue",
+                "net_revenue_contribution",
+                "cumulative_net_revenue",
+            ]
+        ].copy()
+
+        display_products.rename(
+            columns={
+                "item_code": "Product Code",
+                "net_revenue": "Net Revenue",
+                "net_revenue_contribution": "Revenue Contribution",
+                "cumulative_net_revenue": "Cumulative Revenue",
+            },
+            inplace=True,
+        )
+
+        display_products["Net Revenue"] = (
+            display_products["Net Revenue"].map(format_currency)
+        )
+
+        display_products["Revenue Contribution"] = (
+            display_products["Revenue Contribution"].map(
+                format_percentage
             )
         )
 
-    st.markdown(
-        '<div class="product-abc-grid">'
-        + "".join(cards)
-        + '</div>',
-        unsafe_allow_html=True,
-    )
+        display_products["Cumulative Revenue"] = (
+            display_products["Cumulative Revenue"].map(
+                format_percentage
+            )
+        )
+
+        st.dataframe(
+            display_products,
+            use_container_width=True,
+            hide_index=True,
+            height=360,
+        )
 
 
 # ============================================================
@@ -2104,35 +2483,33 @@ def render_product_explorer(
         st.info("No product data is available.")
         return
 
-    product_names = (
-        summary["item_name"]
+    product_codes = sorted(
+        summary["item_code"]
         .dropna()
         .astype(str)
         .str.strip()
+        .loc[lambda codes: codes.ne("")]
+        .unique()
         .tolist()
     )
 
-    product_names = sorted(
-        {
-            name
-            for name in product_names
-            if name
-        }
-    )
-
-    if not product_names:
-        st.info("No products are available.")
+    if not product_codes:
+        st.info("No product codes are available.")
         return
 
-    selected_name = st.selectbox(
-        "Search product",
-        product_names,
+    selected_code = st.selectbox(
+        "Search by product code",
+        product_codes,
         index=0,
         key="product_dashboard_selector",
     )
 
+    if selected_code is None:
+        st.info("Select a product code to view its profile.")
+        return
+
     selected_rows = summary[
-        summary["item_name"].astype(str).eq(selected_name)
+        summary["item_code"].astype(str).eq(selected_code)
     ]
 
     if selected_rows.empty:
@@ -2141,9 +2518,7 @@ def render_product_explorer(
 
     selected = selected_rows.iloc[0]
 
-    item_code = str(
-        selected.get("item_code", "")
-    )
+    item_code = selected_code
 
     contribution_rows = engine.contribution_by_product(
         item_code
@@ -2209,7 +2584,7 @@ def render_product_explorer(
         'Selected Product'
         '</div>'
         '<div class="product-profile-title">'
-        f'{escape(selected_name)}'
+        f'{escape(item_code)}'
         '</div>'
         '</div>'
         '<div class="product-profile-class">'
@@ -2243,7 +2618,7 @@ def render_product_explorer(
         '<div class="product-profile-metric">'
         '<div class="product-profile-label">Revenue Share</div>'
         '<div class="product-profile-value">'
-        f'{escape(format_percentage(revenue_share))}'
+        f'{escape(format_share_percentage(revenue_share))}'
         '</div>'
         '</div>'
 
@@ -2257,11 +2632,11 @@ def render_product_explorer(
         '</div>'
         f'This product contributes '
         f'<span class="product-insight-value">'
-        f'{escape(format_percentage(revenue_share))}'
+        f'{escape(format_share_percentage(revenue_share))}'
         '</span> '
         'of total net revenue and '
         f'<span class="product-insight-value">'
-        f'{escape(format_percentage(quantity_share))}'
+        f'{escape(format_share_percentage(quantity_share))}'
         '</span> '
         'of total quantity.'
         '</div>'
@@ -2333,7 +2708,7 @@ def render_product_explorer(
 
         figure.update_yaxes(
             tickprefix="₹",
-            tickformat="~s",
+            tickformat=",.0f",
         )
 
         st.plotly_chart(
@@ -2380,6 +2755,16 @@ def render_product_dashboard(
         unsafe_allow_html=True,
     )
 
+    latest_date = SalesQueries.get_latest_posting_date()
+
+    st.markdown(
+        '<div class="product-intelligence-page">',
+        unsafe_allow_html=True,
+    )
+
+    render_header(latest_date)
+    render_category_filter()
+
     try:
         engine = ProductEngine()
     except (
@@ -2392,48 +2777,15 @@ def render_product_dashboard(
         )
         return
 
-    latest_date = SalesQueries.get_latest_posting_date()
-
-    st.markdown(
-        '<div class="product-intelligence-page">',
-        unsafe_allow_html=True,
-    )
-
-    render_header(latest_date)
     render_kpis(engine)
-
-    with st.container(key="product_performance_section"):
-        render_section_heading(
-            "Product Performance",
-            "What is selling?",
-            (
-                "Compare the products generating the highest "
-                "unit volume and gross revenue."
-            ),
-            "↗",
-        )
-        render_product_performance(engine)
-
-    with st.container(key="product_returns_section"):
-        render_section_heading(
-            "Returns & Product Risk",
-            "Which products are creating return pressure?",
-            (
-                "Identify products with the highest returned volume, "
-                "return value and return rates."
-            ),
-            "!",
-            dark=True,
-        )
-        render_returns(engine)
 
     with st.container(key="product_growth_section"):
         render_section_heading(
-            "Product Growth",
-            "What is accelerating or declining?",
+            "Growth & Decline",
+            "Which products are gaining or losing momentum?",
             (
-                "Compare current monthly product performance with "
-                "the previous period."
+                "Compare current monthly product performance "
+                "with the previous period."
             ),
             "↗",
         )
@@ -2441,8 +2793,8 @@ def render_product_dashboard(
 
     with st.container(key="product_contribution_section"):
         render_section_heading(
-            "Product Contribution",
-            "Which products actually matter?",
+            "Revenue Concentration",
+            "How dependent is revenue on a small group?",
             (
                 "Understand net revenue concentration and "
                 "ABC product importance."
@@ -2452,13 +2804,26 @@ def render_product_dashboard(
         )
         render_contribution(engine)
 
+    with st.container(key="product_returns_section"):
+        render_section_heading(
+            "Return Risk",
+            "Which products need investigation?",
+            (
+                "Identify products with the highest return value "
+                "and return rates."
+            ),
+            "!",
+            dark=True,
+        )
+        render_returns(engine)
+
     with st.container(key="product_explorer_section"):
         render_section_heading(
             "Product Explorer",
             "Drill into an individual product",
             (
-                "Select a product to view its performance, returns, "
-                "contribution and monthly history."
+                "Select a product code to view its performance, "
+                "returns, contribution and monthly history."
             ),
             "⌕",
         )

@@ -30,7 +30,16 @@ class SalesQueries:
 
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM sales")
+            cursor.execute(
+                """
+                SELECT * FROM sales
+                WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )
+                """,
+            )
             return [dict(row) for row in cursor.fetchall()]
 
         finally:
@@ -74,6 +83,107 @@ class SalesQueries:
                 "last_upload": get_last_upload(),
             }
 
+        finally:
+            conn.close()
+
+    @staticmethod
+    def get_tax_analytics() -> dict[str, Any]:
+        """Return tax totals and tax-inclusive/exclusive revenue."""
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT
+                    COALESCE(SUM(amount), 0) AS revenue_excluding_tax,
+                    COALESCE(SUM(total_amount), 0) AS revenue_including_tax,
+                    COALESCE(SUM(cgst_amount), 0) AS cgst,
+                    COALESCE(SUM(igst_amount), 0) AS igst,
+                    COALESCE(SUM(sgst_amount), 0) AS sgst,
+                    COALESCE(SUM(total_tax), 0) AS total_tax,
+                    COALESCE(SUM(total_other_charges), 0) AS other_charges,
+                    COUNT(*) AS transaction_rows,
+                    SUM(CASE WHEN total_amount IS NOT NULL THEN 1 ELSE 0 END)
+                        AS rows_with_total
+                FROM sales
+                WHERE transaction_type = 'Sale'
+                  AND LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )
+                """
+            )
+            row = cursor.fetchone()
+            return dict(row) if row is not None else {}
+        finally:
+            conn.close()
+
+    @staticmethod
+    def get_customer_group_analytics() -> list[dict[str, Any]]:
+        """Aggregate sales by ERP customer group."""
+        return SalesQueries._get_grouped_analytics(
+            "customer_group", "customer_group"
+        )
+
+    @staticmethod
+    def get_payment_mode_analytics() -> list[dict[str, Any]]:
+        """Aggregate sales by mode of payment."""
+        return SalesQueries._get_grouped_analytics(
+            "mode_of_payment", "mode_of_payment"
+        )
+
+    @staticmethod
+    def get_territory_analytics() -> list[dict[str, Any]]:
+        """Aggregate sales by ERP territory."""
+        return SalesQueries._get_grouped_analytics(
+            "territory", "territory"
+        )
+
+    @staticmethod
+    def _get_grouped_analytics(
+        column_name: str,
+        output_name: str,
+    ) -> list[dict[str, Any]]:
+        """Return grouped revenue, quantity and transaction counts."""
+        allowed_columns = {
+            "customer_group",
+            "mode_of_payment",
+            "territory",
+        }
+        if column_name not in allowed_columns:
+            raise ValueError("Unsupported analytics grouping column.")
+
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""
+                SELECT
+                    COALESCE(NULLIF(TRIM({column_name}), ''), 'Unspecified')
+                        AS group_name,
+                    COALESCE(SUM(amount), 0) AS revenue_excluding_tax,
+                    COALESCE(SUM(total_amount), 0) AS revenue_including_tax,
+                    COALESCE(SUM(total_tax), 0) AS total_tax,
+                    COALESCE(SUM(stock_qty), 0) AS quantity,
+                    COUNT(*) AS transaction_rows,
+                    COUNT(DISTINCT invoice) AS invoice_count
+                FROM sales
+                WHERE transaction_type = 'Sale'
+                  AND LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )
+                GROUP BY group_name
+                ORDER BY revenue_excluding_tax DESC
+                """
+            )
+            rows = cursor.fetchall()
+            return [
+                {output_name: row["group_name"], **dict(row)}
+                for row in rows
+            ]
         finally:
             conn.close()
 

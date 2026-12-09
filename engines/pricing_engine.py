@@ -3,6 +3,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from utils.category_filter import apply_category_filter
+from utils.customer_filter import exclude_internal_customer
+
 
 class PricingEngine:
     """
@@ -55,7 +58,7 @@ class PricingEngine:
         with self._get_connection() as conn:
             df = pd.read_sql_query(query, conn)
 
-        return df
+        return exclude_internal_customer(df)
 
     # =====================================================
     # CLEAN PRICING DATA
@@ -152,19 +155,72 @@ class PricingEngine:
 
     def _sales_data(self) -> pd.DataFrame:
         """
-        Returns valid Sale transactions only.
+        Return cleaned Sale transactions for the selected category.
 
-        Returns are excluded because they represent
-        reversed commercial activity rather than actual
-        product sales.
+        Returns are excluded from pricing analytics.
         """
 
         df = self._load_pricing_data()
         df = self._clean_pricing_data(df)
 
-        return df[
+        # Apply category filtering before any aggregation.
+        df = apply_category_filter(df)
+
+        return df.loc[
             df["transaction_type"] == "Sale"
         ].copy()
+
+    # =====================================================
+    # DISCOUNT DATA (SHARED CALCULATION)
+    # =====================================================
+
+    def _discount_data(self) -> pd.DataFrame:
+        """
+        Returns sales records with validated monetary
+        discount calculations.
+
+        Rate is assumed to be the post-discount selling rate.
+        """
+
+        df = self._sales_data()
+
+        if df.empty:
+            return df.assign(
+                original_rate=pd.Series(dtype="float64"),
+                gross_value=pd.Series(dtype="float64"),
+                discount_amount=pd.Series(dtype="float64"),
+            )
+
+        valid = df.loc[
+            df["discount_percent"].notna()
+            & df["discount_percent"].ge(0)
+            & df["discount_percent"].lt(100)
+        ].copy()
+
+        if valid.empty:
+            return valid.assign(
+                original_rate=pd.Series(dtype="float64"),
+                gross_value=pd.Series(dtype="float64"),
+                discount_amount=pd.Series(dtype="float64"),
+            )
+
+        discount_factor = (
+            1.0 - valid["discount_percent"] / 100.0
+        )
+
+        valid["original_rate"] = (
+            valid["rate"] / discount_factor
+        )
+
+        valid["gross_value"] = (
+            valid["original_rate"] * valid["stock_qty"]
+        )
+
+        valid["discount_amount"] = (
+            valid["gross_value"] - valid["amount"]
+        )
+
+        return valid
 
     # =====================================================
     # 1. PRICING SUMMARY
@@ -193,28 +249,39 @@ class PricingEngine:
             )
 
         quantity = float(df["stock_qty"].sum())
-        revenue = float(df["amount"].sum())
+        gross_sales = float(df["amount"].sum())
+
+        all_transactions = self._clean_pricing_data(
+            self._load_pricing_data()
+        )
+        all_transactions = apply_category_filter(all_transactions)
+        return_rows = all_transactions.loc[
+            all_transactions["transaction_type"].eq("Return")
+        ]
+        returns_value = abs(float(return_rows["amount"].sum()))
+        revenue = gross_sales - returns_value
+
         orders = int(df["invoice"].nunique())
         products = int(df["item_code"].nunique())
 
         # -------------------------------------------------
-        # Weighted average discount
+        # Revenue-weighted average discount
         # -------------------------------------------------
 
-        absolute_quantity = (
-            df["stock_qty"]
-            .abs()
-            .sum()
+        discount_df = self._discount_data()
+
+        gross_value = float(
+            discount_df["gross_value"].sum()
         )
 
-        if absolute_quantity != 0:
-            weighted_discount = float(
-                (
-                    df["discount_percent"]
-                    * df["stock_qty"].abs()
-                ).sum()
-                / absolute_quantity
-            )
+        total_discount = float(
+            discount_df["discount_amount"].sum()
+        )
+
+        if gross_value > 0:
+            weighted_discount = (
+                total_discount / gross_value
+            ) * 100.0
         else:
             weighted_discount = 0.0
 
@@ -247,8 +314,8 @@ class PricingEngine:
         """
         Calculates the average discount for every product.
 
-        Only valid discounts between 0% and 100%
-        are included.
+        Uses validated monetary discount calculations
+        (revenue-weighted).
 
         Returns:
             Item Code
@@ -258,7 +325,7 @@ class PricingEngine:
             Average Discount %
         """
 
-        df = self._sales_data()
+        df = self._discount_data()
 
         columns = [
             "Item Code",
@@ -271,53 +338,30 @@ class PricingEngine:
         if df.empty:
             return pd.DataFrame(columns=columns)
 
-        # -------------------------------------------------
-        # Keep valid discounts
-        # -------------------------------------------------
-
-        valid = df[
-            (df["discount_percent"] >= 0)
-            & (df["discount_percent"] <= 100)
-        ].copy()
-
-        if valid.empty:
-            return pd.DataFrame(columns=columns)
-
-        # -------------------------------------------------
-        # Aggregate by product
-        # -------------------------------------------------
-
-        valid["_weight"] = valid["stock_qty"].abs()
-        valid["_discount_value"] = (
-            valid["discount_percent"] * valid["_weight"]
-        )
-
         result = (
-            valid.groupby(
-                [
-                    "item_code",
-                    "item_name",
-                ],
+            df.groupby(
+                ["item_code", "item_name"],
                 as_index=False,
             )
             .agg(
                 Quantity=("stock_qty", "sum"),
                 Revenue=("amount", "sum"),
-                Discount_Value=("_discount_value", "sum"),
-                Discount_Weight=("_weight", "sum"),
+                Gross_Value=("gross_value", "sum"),
+                Discount_Amount=("discount_amount", "sum"),
             )
         )
 
         result["Average Discount %"] = 0.0
-        mask = result["Discount_Weight"] > 0
-        result.loc[mask, "Average Discount %"] = (
-            result.loc[mask, "Discount_Value"]
-            / result.loc[mask, "Discount_Weight"]
-        )
 
-        # -------------------------------------------------
-        # Rename columns
-        # -------------------------------------------------
+        valid_gross = result["Gross_Value"] > 0
+
+        result.loc[
+            valid_gross,
+            "Average Discount %",
+        ] = (
+            result.loc[valid_gross, "Discount_Amount"]
+            / result.loc[valid_gross, "Gross_Value"]
+        ) * 100.0
 
         result.rename(
             columns={
@@ -327,20 +371,12 @@ class PricingEngine:
             inplace=True,
         )
 
-        # -------------------------------------------------
-        # Final ordering
-        # -------------------------------------------------
-
-        result = result[
-            columns
-        ]
-
         result["Average Discount %"] = (
             result["Average Discount %"].round(2)
         )
 
         return (
-            result
+            result[columns]
             .sort_values(
                 by="Average Discount %",
                 ascending=False,
@@ -398,7 +434,7 @@ class PricingEngine:
         ]
 
     # =====================================================
-    # 4. AVERAGE DISCOUNT BY CUSTOMER (NEW)
+    # 4. AVERAGE DISCOUNT BY CUSTOMER
     # =====================================================
 
     def average_discount_by_customer(
@@ -407,7 +443,8 @@ class PricingEngine:
         """
         Returns the average discount given to each customer.
 
-        Only valid Sale transactions are included.
+        Uses validated monetary discount calculations
+        (revenue-weighted).
 
         Returns:
             DataFrame containing:
@@ -417,111 +454,59 @@ class PricingEngine:
                 - Average Discount %
         """
 
-        df = self._sales_data()
+        df = self._discount_data()
+
+        columns = [
+            "Customer",
+            "Quantity",
+            "Revenue",
+            "Average Discount %",
+        ]
 
         if df.empty:
-            return pd.DataFrame(
-                columns=[
-                    "Customer",
-                    "Quantity",
-                    "Revenue",
-                    "Average Discount %",
-                ]
-            )
+            return pd.DataFrame(columns=columns)
 
-        # -------------------------------------------------
-        # Keep valid customer and discount records
-        # -------------------------------------------------
-
-        valid = df[
+        df = df.loc[
             df["customer"].notna()
             & df["customer"].ne("")
-            & (df["discount_percent"] >= 0)
-            & (df["discount_percent"] <= 100)
         ].copy()
 
-        if valid.empty:
-            return pd.DataFrame(
-                columns=[
-                    "Customer",
-                    "Quantity",
-                    "Revenue",
-                    "Average Discount %",
-                ]
-            )
+        if df.empty:
+            return pd.DataFrame(columns=columns)
 
-        # -------------------------------------------------
-        # Calculate quantity-weighted recorded discount
-        # -------------------------------------------------
-
-        valid["_weight"] = valid["stock_qty"].abs()
-        valid["_discount_value"] = (
-            valid["discount_percent"] * valid["_weight"]
-        )
-
-        # -------------------------------------------------
-        # Aggregate customer-level pricing
-        # -------------------------------------------------
-
-        grouped = (
-            valid.groupby("customer", as_index=False)
+        result = (
+            df.groupby("customer", as_index=False)
             .agg(
                 Quantity=("stock_qty", "sum"),
                 Revenue=("amount", "sum"),
-                Discount_Value=("_discount_value", "sum"),
-                Discount_Weight=("_weight", "sum"),
+                Gross_Value=("gross_value", "sum"),
+                Discount_Amount=("discount_amount", "sum"),
             )
         )
 
-        # -------------------------------------------------
-        # Calculate weighted average discount
-        # -------------------------------------------------
+        result["Average Discount %"] = 0.0
 
-        grouped["Average Discount %"] = 0.0
+        valid_gross = result["Gross_Value"] > 0
 
-        mask = grouped["Discount_Weight"] > 0
-
-        grouped.loc[
-            mask,
+        result.loc[
+            valid_gross,
             "Average Discount %",
         ] = (
-            grouped.loc[
-                mask,
-                "Discount_Value",
-            ]
-            / grouped.loc[
-                mask,
-                "Discount_Weight",
-            ]
-        )
-
-        # -------------------------------------------------
-        # Format result
-        # -------------------------------------------------
-
-        result = grouped[
-            [
-                "customer",
-                "Quantity",
-                "Revenue",
-                "Average Discount %",
-            ]
-        ].copy()
+            result.loc[valid_gross, "Discount_Amount"]
+            / result.loc[valid_gross, "Gross_Value"]
+        ) * 100.0
 
         result.rename(
-            columns={
-                "customer": "Customer",
-            },
+            columns={"customer": "Customer"},
             inplace=True,
         )
 
         result["Average Discount %"] = (
-            result["Average Discount %"]
-            .round(2)
+            result["Average Discount %"].round(2)
         )
 
         return (
-            result
+            result[columns]
             .sort_values(
                 by="Average Discount %",
                 ascending=False,
@@ -530,7 +515,7 @@ class PricingEngine:
         )
 
     # =====================================================
-    # 5. AVERAGE DISCOUNT BY REGION (NEW)
+    # 5. AVERAGE DISCOUNT BY REGION
     # =====================================================
 
     def average_discount_by_region(
@@ -539,7 +524,12 @@ class PricingEngine:
         """
         Returns the average discount given in each region.
 
-        Only valid Sale transactions are included.
+        Uses validated monetary discount calculations
+        (revenue-weighted).
+
+        Region names are standardized so that
+        "34-Pondicherry" and "34-Puducherry"
+        roll up together.
 
         Returns:
             DataFrame containing:
@@ -549,45 +539,32 @@ class PricingEngine:
                 - Average Discount %
         """
 
-        df = self._sales_data()
+        df = self._discount_data()
+
+        columns = [
+            "Region",
+            "Quantity",
+            "Revenue",
+            "Average Discount %",
+        ]
 
         if df.empty:
-            return pd.DataFrame(
-                columns=[
-                    "Region",
-                    "Quantity",
-                    "Revenue",
-                    "Average Discount %",
-                ]
-            )
+            return pd.DataFrame(columns=columns)
 
-        # -------------------------------------------------
-        # Keep valid region and discount records
-        # -------------------------------------------------
-
-        valid = df[
+        df = df.loc[
             df["place_of_supply"].notna()
             & df["place_of_supply"].ne("")
-            & (df["discount_percent"] >= 0)
-            & (df["discount_percent"] <= 100)
         ].copy()
 
-        if valid.empty:
-            return pd.DataFrame(
-                columns=[
-                    "Region",
-                    "Quantity",
-                    "Revenue",
-                    "Average Discount %",
-                ]
-            )
+        if df.empty:
+            return pd.DataFrame(columns=columns)
 
         # -------------------------------------------------
         # Standardize region names
         # -------------------------------------------------
 
-        valid["place_of_supply"] = (
-            valid["place_of_supply"]
+        df["place_of_supply"] = (
+            df["place_of_supply"]
             .astype("string")
             .str.strip()
             .replace(
@@ -597,81 +574,39 @@ class PricingEngine:
             )
         )
 
-        # -------------------------------------------------
-        # Calculate quantity-weighted recorded discount
-        # -------------------------------------------------
-
-        valid["_weight"] = valid["stock_qty"].abs()
-        valid["_discount_value"] = (
-            valid["discount_percent"] * valid["_weight"]
-        )
-
-        # -------------------------------------------------
-        # Aggregate region-level pricing
-        # -------------------------------------------------
-
-        grouped = (
-            valid.groupby(
-                "place_of_supply",
-                as_index=False,
-            )
+        result = (
+            df.groupby("place_of_supply", as_index=False)
             .agg(
                 Quantity=("stock_qty", "sum"),
                 Revenue=("amount", "sum"),
-                Discount_Value=("_discount_value", "sum"),
-                Discount_Weight=("_weight", "sum"),
+                Gross_Value=("gross_value", "sum"),
+                Discount_Amount=("discount_amount", "sum"),
             )
         )
 
-        # -------------------------------------------------
-        # Calculate weighted average discount
-        # -------------------------------------------------
+        result["Average Discount %"] = 0.0
 
-        grouped["Average Discount %"] = 0.0
+        valid_gross = result["Gross_Value"] > 0
 
-        mask = grouped["Discount_Weight"] > 0
-
-        grouped.loc[
-            mask,
+        result.loc[
+            valid_gross,
             "Average Discount %",
         ] = (
-            grouped.loc[
-                mask,
-                "Discount_Value",
-            ]
-            / grouped.loc[
-                mask,
-                "Discount_Weight",
-            ]
-        )
-
-        # -------------------------------------------------
-        # Format result
-        # -------------------------------------------------
-
-        result = grouped[
-            [
-                "place_of_supply",
-                "Quantity",
-                "Revenue",
-                "Average Discount %",
-            ]
-        ].copy()
+            result.loc[valid_gross, "Discount_Amount"]
+            / result.loc[valid_gross, "Gross_Value"]
+        ) * 100.0
 
         result.rename(
-            columns={
-                "place_of_supply": "Region",
-            },
+            columns={"place_of_supply": "Region"},
             inplace=True,
         )
 
         result["Average Discount %"] = (
-            result["Average Discount %"]
-            .round(2)
+            result["Average Discount %"].round(2)
         )
 
         return (
-            result
+            result[columns]
             .sort_values(
                 by="Average Discount %",
                 ascending=False,
@@ -841,16 +776,26 @@ class PricingEngine:
         The `amount` field is treated as the actual
         post-discount transaction revenue.
 
-        Gross Value is reconstructed using:
+        Gross Value and Discount Amount are reconstructed
+        via the shared _discount_data() helper, which:
 
-            List Rate =
-                Rate / (1 - Discount % / 100)
+          - Excludes invalid discount records
+            (missing, negative, or 100% discounts)
+          - Reconstructs the pre-discount rate using:
 
-            Gross Value =
-                List Rate × Quantity
+                List Rate =
+                    Rate / (1 - Discount % / 100)
 
-            Discount Amount =
-                Gross Value - Revenue
+                Gross Value =
+                    List Rate × Quantity
+
+                Discount Amount =
+                    Gross Value - Revenue
+
+        Note:
+            The overall revenue figures elsewhere in the
+            engine remain unchanged; only this discount
+            analysis filters out invalid discount records.
 
         Returns:
             Item Code
@@ -862,8 +807,6 @@ class PricingEngine:
             Average Discount %
         """
 
-        df = self._sales_data()
-
         columns = [
             "Item Code",
             "Product",
@@ -874,118 +817,42 @@ class PricingEngine:
             "Average Discount %",
         ]
 
-        if df.empty:
-            return pd.DataFrame(columns=columns)
-
-        df = df.copy()
-
-        # -------------------------------------------------
-        # Validate discount values
-        # -------------------------------------------------
-
-        df = df[
-            df["discount_percent"].notna()
-            & df["discount_percent"].between(0, 100)
-        ].copy()
+        df = self._discount_data()
 
         if df.empty:
             return pd.DataFrame(columns=columns)
-
-        # -------------------------------------------------
-        # Reconstruct pre-discount rate
-        # -------------------------------------------------
-
-        discount_factor = (
-            1.0
-            - df["discount_percent"] / 100.0
-        )
-
-        df["List_Rate"] = (
-            df["rate"]
-            / discount_factor
-        )
-
-        # -------------------------------------------------
-        # Calculate gross value
-        # -------------------------------------------------
-
-        df["Gross_Value"] = (
-            df["List_Rate"]
-            * df["stock_qty"]
-        )
-
-        df["_weight"] = df["stock_qty"].abs()
-        df["_discount_value"] = (
-            df["discount_percent"] * df["_weight"]
-        )
-
-        # -------------------------------------------------
-        # Aggregate by product
-        # -------------------------------------------------
 
         result = (
             df.groupby(
-                [
-                    "item_code",
-                    "item_name",
-                ],
-                dropna=False,
+                ["item_code", "item_name"],
                 as_index=False,
             )
             .agg(
                 Quantity=("stock_qty", "sum"),
-                Gross_Value=("Gross_Value", "sum"),
-                Revenue_After_Discounts=(
-                    "amount",
-                    "sum",
-                ),
-                Discount_Value=(
-                    "_discount_value",
-                    "sum",
-                ),
-                Discount_Weight=(
-                    "_weight",
-                    "sum",
-                ),
+                Gross_Value=("gross_value", "sum"),
+                Discount_Amount=("discount_amount", "sum"),
+                Revenue_After_Discounts=("amount", "sum"),
             )
         )
 
         result["Average Discount %"] = 0.0
 
-        mask = result["Discount_Weight"] > 0
+        valid_gross = result["Gross_Value"] > 0
 
         result.loc[
-            mask,
+            valid_gross,
             "Average Discount %",
         ] = (
-            result.loc[
-                mask,
-                "Discount_Value",
-            ]
-            / result.loc[
-                mask,
-                "Discount_Weight",
-            ]
-        )
-
-        # -------------------------------------------------
-        # Discount amount
-        # -------------------------------------------------
-
-        result["Discount Amount"] = (
-            result["Gross_Value"]
-            - result["Revenue_After_Discounts"]
-        )
-
-        # -------------------------------------------------
-        # Rename columns
-        # -------------------------------------------------
+            result.loc[valid_gross, "Discount_Amount"]
+            / result.loc[valid_gross, "Gross_Value"]
+        ) * 100.0
 
         result.rename(
             columns={
                 "item_code": "Item Code",
                 "item_name": "Product",
                 "Gross_Value": "Gross Value",
+                "Discount_Amount": "Discount Amount",
                 "Revenue_After_Discounts": (
                     "Revenue After Discounts"
                 ),
@@ -993,16 +860,12 @@ class PricingEngine:
             inplace=True,
         )
 
-        # -------------------------------------------------
-        # Final column order
-        # -------------------------------------------------
-
-        result = result[
-            columns
-        ]
+        result["Average Discount %"] = (
+            result["Average Discount %"].round(2)
+        )
 
         return (
-            result
+            result[columns]
             .sort_values(
                 by="Revenue After Discounts",
                 ascending=False,
@@ -1147,6 +1010,13 @@ class PricingEngine:
 
         all resolve to the same product.
 
+        Quantity and Revenue reflect all Sale transactions
+        for the product. Discount % is computed from
+        validated monetary discount records via the
+        shared _discount_data() helper, so invalid
+        discount records (missing, negative, or 100%)
+        are excluded only from the discount portion.
+
         Returns:
             Item Code
             Product
@@ -1168,10 +1038,7 @@ class PricingEngine:
             )
 
         # -------------------------------------------------
-        # Use the engine's actual sales data.
-        #
-        # This replaces the old self._data reference,
-        # which was never defined in PricingEngine.
+        # Load cleaned sales data.
         # -------------------------------------------------
 
         data = self._sales_data()
@@ -1183,7 +1050,7 @@ class PricingEngine:
             )
 
         # -------------------------------------------------
-        # Case-insensitive item-code comparison
+        # Case-insensitive item-code comparison.
         # -------------------------------------------------
 
         data["_item_code_lookup"] = (
@@ -1204,131 +1071,76 @@ class PricingEngine:
             )
 
         # -------------------------------------------------
-        # Aggregate product data
+        # Quantity and Revenue
         # -------------------------------------------------
 
-        product_data = product_data[
-            product_data["discount_percent"].notna()
-            & product_data["discount_percent"].between(0, 100)
+        quantity = float(
+            product_data["stock_qty"].sum()
+        )
+
+        revenue = float(
+            product_data["amount"].sum()
+        )
+
+        # -------------------------------------------------
+        # Monetary-weighted discount calculation
+        # -------------------------------------------------
+
+        discount_data = self._discount_data()
+        discount_data["_item_code_lookup"] = (
+            discount_data["item_code"]
+            .astype("string")
+            .str.strip()
+            .str.casefold()
+        )
+
+        discount_data = discount_data[
+            discount_data["_item_code_lookup"] == code
         ].copy()
 
-        if product_data.empty:
-            raise ValueError(
-                f"No valid pricing data found for Item Code: "
-                f"{item_code}"
-            )
-
-        product_data["_weight"] = product_data["stock_qty"].abs()
-        product_data["_discount_value"] = (
-            product_data["discount_percent"]
-            * product_data["_weight"]
+        gross_value = float(
+            discount_data["gross_value"].sum()
+        )
+        discount_amount = float(
+            discount_data["discount_amount"].sum()
         )
 
-        grouped = (
-            product_data.groupby(
-                [
-                    "item_code",
-                    "item_name",
-                ],
-                as_index=False,
-            )
-            .agg(
-                Quantity=("stock_qty", "sum"),
-                Revenue=("amount", "sum"),
-                Discount_Value=("_discount_value", "sum"),
-                Discount_Weight=("_weight", "sum"),
-            )
-        )
-
-        grouped["Average Discount %"] = 0.0
-
-        mask = grouped["Discount_Weight"] > 0
-
-        grouped.loc[
-            mask,
-            "Average Discount %",
-        ] = (
-            grouped.loc[
-                mask,
-                "Discount_Value",
-            ]
-            / grouped.loc[
-                mask,
-                "Discount_Weight",
-            ]
+        average_discount = (
+            (discount_amount / gross_value) * 100.0
+            if gross_value > 0
+            else 0.0
         )
 
         # -------------------------------------------------
-        # Calculate average selling price
+        # Average Selling Price
         # -------------------------------------------------
 
-        grouped["Average Selling Price"] = 0.0
-
-        valid_quantity = (
-            grouped["Quantity"] != 0
-        )
-
-        grouped.loc[
-            valid_quantity,
-            "Average Selling Price",
-        ] = (
-            grouped.loc[
-                valid_quantity,
-                "Revenue",
-            ]
-            /
-            grouped.loc[
-                valid_quantity,
-                "Quantity",
-            ]
+        average_selling_price = (
+            revenue / quantity
+            if quantity != 0
+            else 0.0
         )
 
         # -------------------------------------------------
-        # Rename columns
+        # Return result
         # -------------------------------------------------
 
-        grouped.rename(
-            columns={
-                "item_code": "Item Code",
-                "item_name": "Product",
-            },
-            inplace=True,
-        )
-
-        # -------------------------------------------------
-        # Round numerical values
-        # -------------------------------------------------
-
-        grouped["Quantity"] = (
-            grouped["Quantity"].round(2)
-        )
-
-        grouped["Revenue"] = (
-            grouped["Revenue"].round(2)
-        )
-
-        grouped["Average Selling Price"] = (
-            grouped["Average Selling Price"].round(2)
-        )
-
-        grouped["Average Discount %"] = (
-            grouped["Average Discount %"].round(2)
-        )
-
-        # -------------------------------------------------
-        # Final column order
-        # -------------------------------------------------
-
-        return grouped[
+        return pd.DataFrame(
             [
-                "Item Code",
-                "Product",
-                "Quantity",
-                "Revenue",
-                "Average Selling Price",
-                "Average Discount %",
+                {
+                    "Item Code": product_data["item_code"].iloc[0],
+                    "Product": product_data["item_name"].iloc[0],
+                    "Quantity": round(quantity, 2),
+                    "Revenue": round(revenue, 2),
+                    "Average Selling Price": round(
+                        average_selling_price, 2
+                    ),
+                    "Average Discount %": round(
+                        average_discount, 2
+                    ),
+                }
             ]
-        ]
+        )
 
     # =====================================================
     # 10. AVERAGE SELLING PRICE
@@ -1503,17 +1315,30 @@ class PricingEngine:
         """
         Calculates price realization by product.
 
-        List Rate:
-            Rate / (1 - Discount % / 100)
+        Uses the shared _discount_data() helper, so
+        invalid discount records (missing, negative,
+        or 100% discounts) are excluded consistently.
 
-        Gross Value:
-            List Rate × Quantity
+        Gross Value is reconstructed as:
+
+            List Rate =
+                Rate / (1 - Discount % / 100)
+
+            Gross Value =
+                List Rate × Quantity
 
         Price Realization:
-            Revenue / Gross Value × 100
-        """
 
-        df = self._sales_data()
+            Revenue / Gross Value × 100
+
+        Returns:
+            Item Code
+            Product
+            Gross Value
+            Revenue
+            Discount Amount
+            Price Realization %
+        """
 
         columns = [
             "Item Code",
@@ -1524,72 +1349,33 @@ class PricingEngine:
             "Price Realization %",
         ]
 
-        if df.empty:
-            return pd.DataFrame(columns=columns)
-
-        df = df.copy()
-
-        df = df[
-            df["discount_percent"].notna()
-            & df["discount_percent"].between(0, 100)
-        ].copy()
+        df = self._discount_data()
 
         if df.empty:
             return pd.DataFrame(columns=columns)
-
-        discount_factor = (
-            1.0
-            - df["discount_percent"] / 100.0
-        )
-
-        df["List_Rate"] = (
-            df["rate"]
-            / discount_factor
-        )
-
-        df["Gross_Value"] = (
-            df["List_Rate"]
-            * df["stock_qty"]
-        )
 
         result = (
             df.groupby(
-                [
-                    "item_code",
-                    "item_name",
-                ],
+                ["item_code", "item_name"],
                 as_index=False,
             )
             .agg(
-                Gross_Value=("Gross_Value", "sum"),
+                Gross_Value=("gross_value", "sum"),
                 Revenue=("amount", "sum"),
+                Discount_Amount=("discount_amount", "sum"),
             )
-        )
-
-        result["Discount Amount"] = (
-            result["Gross_Value"]
-            - result["Revenue"]
         )
 
         result["Price Realization %"] = 0.0
 
-        valid_gross = (
-            result["Gross_Value"] > 0
-        )
+        valid_gross = result["Gross_Value"] > 0
 
         result.loc[
             valid_gross,
             "Price Realization %",
         ] = (
-            result.loc[
-                valid_gross,
-                "Revenue",
-            ]
-            /
-            result.loc[
-                valid_gross,
-                "Gross_Value",
-            ]
+            result.loc[valid_gross, "Revenue"]
+            / result.loc[valid_gross, "Gross_Value"]
         ) * 100.0
 
         result.rename(
@@ -1597,19 +1383,23 @@ class PricingEngine:
                 "item_code": "Item Code",
                 "item_name": "Product",
                 "Gross_Value": "Gross Value",
+                "Discount_Amount": "Discount Amount",
             },
             inplace=True,
         )
 
-        result = result[
-            columns
-        ]
+        result["Price Realization %"] = (
+            result["Price Realization %"].round(2)
+        )
 
         return (
-            result
+            result[columns]
             .sort_values(
                 by="Revenue",
                 ascending=False,
             )
             .reset_index(drop=True)
         )
+
+
+

@@ -8,6 +8,9 @@ import pandas as pd
 # (datetime is not used in the forecasting methods, but we add it per instruction)
 from datetime import datetime
 
+from utils.category_filter import apply_category_filter
+from utils.customer_filter import exclude_internal_customer
+
 
 class TimeSeriesEngine:
     """
@@ -103,12 +106,13 @@ class TimeSeriesEngine:
     # =====================================================
 
     def _sales_data(self) -> pd.DataFrame:
-        """
-        Returns valid Sale transactions only.
-        """
+        """Return valid Sale transactions for the selected category."""
+
         df = self._load_time_series_data()
         df = self._clean_time_series_data(df)
-        return df[df["transaction_type"] == "Sale"].copy()
+        df = exclude_internal_customer(df)
+        df = apply_category_filter(df)
+        return df.loc[df["transaction_type"] == "Sale"].copy()
 
     # =====================================================
     # TIME DIMENSIONS
@@ -1389,7 +1393,8 @@ class TimeSeriesEngine:
 
             average_value = float(
                 np.mean(
-                    recent_values
+                    recent_values,
+                    keepdims=False,
                 )
             )
 
@@ -1630,7 +1635,10 @@ class TimeSeriesEngine:
         ]
 
         return float(
-            np.mean(errors)
+            np.mean(
+                errors,
+                keepdims=False,
+            )
         )
 
     @staticmethod
@@ -1657,7 +1665,10 @@ class TimeSeriesEngine:
 
         return float(
             np.sqrt(
-                np.mean(squared_errors)
+                np.mean(
+                    squared_errors,
+                    keepdims=False,
+                )
             )
         )
 
@@ -1701,7 +1712,8 @@ class TimeSeriesEngine:
 
         return float(
             np.mean(
-                percentage_errors
+                percentage_errors,
+                keepdims=False,
             )
         )
 
@@ -1739,7 +1751,8 @@ class TimeSeriesEngine:
 
             return float(
                 np.mean(
-                    recent_values
+                    recent_values,
+                    keepdims=False,
                 )
             )
 

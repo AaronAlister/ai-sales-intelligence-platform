@@ -285,7 +285,7 @@ def upload_excel(file_path: str | Path) -> dict[str, Any]:
         cleaning_report,
         data_quality_summary,
         report_path,
-    ) = preprocess_data(df)
+    ) = preprocess_data(df, header_row)
 
     rows_ready_for_upload = len(clean_df)
 
@@ -295,6 +295,10 @@ def upload_excel(file_path: str | Path) -> dict[str, Any]:
 
     conn = get_connection()
     cursor = conn.cursor()
+
+    rows_uploaded = 0
+    rows_skipped = 0
+    existing_records_found = False
 
     try:
         # =================================================
@@ -340,15 +344,38 @@ def upload_excel(file_path: str | Path) -> dict[str, Any]:
                 "duplicate_file": True,
             }
 
+        # Create an upload record first so every inserted sales row
+        # can be traced back to the exact file that introduced it.
+        cursor.execute(
+            """
+            INSERT INTO upload_history (
+                upload_timestamp, file_name, file_hash, rows_read,
+                rows_after_preprocessing, rows_inserted, rows_skipped,
+                duplicate_file, status, message
+            )
+            VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'PROCESSING', ?)
+            """,
+            (
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                file_name,
+                file_hash,
+                rows_read,
+                rows_ready_for_upload,
+                "Upload is being processed.",
+            ),
+        )
+        last_upload_id = cursor.lastrowid
+        if last_upload_id is None:
+            raise sqlite3.DatabaseError(
+                "Could not retrieve the upload history record ID."
+            )
+        upload_id = last_upload_id
+
         # =================================================
         # Existing Business Record Counts
         # =================================================
 
         existing_counts = _load_existing_record_counts(cursor)
-
-        rows_uploaded = 0
-        rows_skipped = 0
-        existing_records_found = False
 
         # =================================================
         # Upload Sales Records
@@ -387,6 +414,7 @@ def upload_excel(file_path: str | Path) -> dict[str, Any]:
                 """
                 INSERT INTO sales (
                     record_hash,
+                    upload_id,
                     invoice,
                     item_code,
                     item_name,
@@ -398,12 +426,27 @@ def upload_excel(file_path: str | Path) -> dict[str, Any]:
                     discount_percent,
                     rate,
                     amount,
-                    transaction_type
+                    transaction_type,
+                    customer_group,
+                    mode_of_payment,
+                    territory,
+                    cgst_rate,
+                    cgst_amount,
+                    igst_rate,
+                    igst_amount,
+                    sgst_rate,
+                    sgst_amount,
+                    professional_fees_rate,
+                    professional_fees_amount,
+                    total_tax,
+                    total_other_charges,
+                    total_amount
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record_hash,
+                    upload_id,
                     row["Invoice"],
                     row["Item Code"],
                     row.get("Item Name"),
@@ -416,6 +459,20 @@ def upload_excel(file_path: str | Path) -> dict[str, Any]:
                     row.get("Rate"),
                     row.get("Amount"),
                     row["transaction_type"],
+                    row.get("Customer Group"),
+                    row.get("Mode Of Payment"),
+                    row.get("Territory"),
+                    row.get("Output Tax CGST @ 0.0 Rate"),
+                    row.get("Output Tax CGST @ 0.0 Amount"),
+                    row.get("Output Tax IGST @ 0.0 Rate"),
+                    row.get("Output Tax IGST @ 0.0 Amount"),
+                    row.get("Output Tax SGST @ 0.0 Rate"),
+                    row.get("Output Tax SGST @ 0.0 Amount"),
+                    row.get("Professional Fees Rate"),
+                    row.get("Professional Fees Amount"),
+                    row.get("Total Tax"),
+                    row.get("Total Other Charges"),
+                    row.get("Total"),
                 ),
             )
 
@@ -439,17 +496,16 @@ def upload_excel(file_path: str | Path) -> dict[str, Any]:
                 f"{rows_uploaded} records uploaded successfully."
             )
 
-        _insert_upload_history(
-            cursor,
-            file_name=file_name,
-            file_hash=file_hash,
-            rows_read=rows_read,
-            rows_after_preprocessing=rows_ready_for_upload,
-            rows_inserted=rows_uploaded,
-            rows_skipped=rows_skipped,
-            duplicate_file=False,
-            status="SUCCESS",
-            message=history_message,
+        cursor.execute(
+            """
+            UPDATE upload_history
+            SET rows_inserted = ?,
+                rows_skipped = ?,
+                status = 'SUCCESS',
+                message = ?
+            WHERE id = ?
+            """,
+            (rows_uploaded, rows_skipped, history_message, upload_id),
         )
 
         conn.commit()

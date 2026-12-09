@@ -23,11 +23,14 @@ from dashboards.components.theme import (
 )
 
 import hashlib
+import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+from utils.formatters import format_indian_number
 
 from database.db import get_connection
 from database.etl_pipeline import (
@@ -141,12 +144,15 @@ def render_hero() -> None:
 
 
 def _select_aqvastar_question(question: str) -> None:
-    """Place a suggested question in the input."""
+    """Select a suggested question and queue it for processing."""
     st.session_state["aqvastar_question"] = question
+    st.session_state["aqvastar_submit_pending"] = True
+    st.session_state.pop("aqvastar_answer_result", None)
+    st.session_state.pop("aqvastar_answer_error", None)
 
 
 def render_ask_aqvastar() -> None:
-    """Render the Ask AQVASTAR entry point."""
+    """Render Ask AQVASTAR and connect it to the AI orchestrator."""
 
     st.markdown(
         dedent(
@@ -157,12 +163,9 @@ def render_ask_aqvastar() -> None:
                 padding: 1.5rem 1.6rem 1.35rem;
                 border: 1px solid #CFE7EA;
                 border-radius: 22px;
-                background: linear-gradient(
-                    135deg, #FFFFFF 0%, #F2FAFB 100%
-                );
+                background: linear-gradient(135deg, #FFFFFF 0%, #F2FAFB 100%);
                 box-shadow: 0 10px 28px rgba(6, 59, 73, 0.05);
             }
-
             .aqv-ask-eyebrow {
                 color: #078C9B;
                 font-size: 0.72rem;
@@ -171,7 +174,6 @@ def render_ask_aqvastar() -> None:
                 text-transform: uppercase;
                 margin-bottom: 0.45rem;
             }
-
             .aqv-ask-title {
                 color: #073F4A;
                 font-size: 1.55rem;
@@ -180,23 +182,18 @@ def render_ask_aqvastar() -> None:
                 letter-spacing: -0.025em;
                 margin: 0;
             }
-
             .aqv-ask-copy {
                 color: #607985;
                 font-size: 0.94rem;
                 margin-top: 0.4rem;
                 margin-bottom: 0.9rem;
             }
-
-            .st-key-aqvastar_ask_panel
-            [data-testid="stTextInput"] input {
+            .st-key-aqvastar_ask_panel [data-testid="stTextInput"] input {
                 border-color: #CFE1E5;
                 border-radius: 11px;
                 min-height: 2.8rem;
             }
-
-            .st-key-aqvastar_ask_panel
-            [data-testid="stFormSubmitButton"] button {
+            .st-key-aqvastar_ask_panel [data-testid="stFormSubmitButton"] button {
                 background: #0AA7B5;
                 color: #FFFFFF;
                 border: 1px solid #0AA7B5;
@@ -204,14 +201,11 @@ def render_ask_aqvastar() -> None:
                 min-height: 2.8rem;
                 font-weight: 650;
             }
-
-            .st-key-aqvastar_ask_panel
-            [data-testid="stFormSubmitButton"] button:hover {
+            .st-key-aqvastar_ask_panel [data-testid="stFormSubmitButton"] button:hover {
                 background: #087F8C;
                 border-color: #087F8C;
                 color: #FFFFFF;
             }
-
             .aqv-suggestions-heading {
                 display: flex;
                 align-items: center;
@@ -220,7 +214,6 @@ def render_ask_aqvastar() -> None:
                 padding-bottom: 0.65rem;
                 border-bottom: 1px solid #DCECEF;
             }
-
             .aqv-suggestions-badge {
                 display: inline-flex;
                 align-items: center;
@@ -235,13 +228,10 @@ def render_ask_aqvastar() -> None:
                 letter-spacing: 0.08em;
                 text-transform: uppercase;
             }
-
             .aqv-suggestions-help {
                 color: #71858C;
                 font-size: 0.82rem;
             }
-
-            /* Each suggestion has its own keyed card wrapper. */
             [class*="st-key-aqv_suggestion_card_"] {
                 box-sizing: border-box !important;
                 min-height: 4.25rem;
@@ -253,11 +243,9 @@ def render_ask_aqvastar() -> None:
                 transition: background 150ms ease, border-color 150ms ease,
                     box-shadow 150ms ease, transform 150ms ease;
             }
-
             [class*="st-key-aqv_suggestion_card_"] [data-testid="stButton"] {
                 width: 100%;
             }
-
             [class*="st-key-aqv_suggestion_card_"] [data-testid="stButton"] button {
                 width: 100% !important;
                 min-height: 3.2rem !important;
@@ -270,7 +258,6 @@ def render_ask_aqvastar() -> None:
                 border: none !important;
                 box-shadow: none !important;
             }
-
             [class*="st-key-aqv_suggestion_card_"] [data-testid="stButton"] button p {
                 width: 100%;
                 margin: 0 !important;
@@ -278,20 +265,15 @@ def render_ask_aqvastar() -> None:
                 white-space: normal !important;
                 line-height: 1.4 !important;
             }
-
             [class*="st-key-aqv_suggestion_card_"]:hover {
                 background: #F1FBFC !important;
                 border-color: #62C5CF !important;
                 box-shadow: 0 6px 16px rgba(6, 125, 140, 0.12) !important;
                 transform: translateY(-1px);
             }
-
-            [class*="st-key-aqv_suggestion_card_"]:hover
-            [data-testid="stButton"] button {
+            [class*="st-key-aqv_suggestion_card_"]:hover [data-testid="stButton"] button {
                 color: #075B68 !important;
             }
-
-            /* Continue the answer inside the Ask AQVASTAR panel. */
             .st-key-aqvastar_answer_card {
                 width: 100% !important;
                 max-width: 100% !important;
@@ -305,13 +287,11 @@ def render_ask_aqvastar() -> None:
                 box-shadow: none !important;
                 overflow-wrap: anywhere;
             }
-
             .aqv-answer-header {
                 margin-bottom: 1.25rem;
                 padding-bottom: 1rem;
                 border-bottom: 1px solid #DCECEF;
             }
-
             .aqv-answer-kicker {
                 display: inline-block;
                 margin-bottom: 0.6rem;
@@ -324,24 +304,44 @@ def render_ask_aqvastar() -> None:
                 font-weight: 800;
                 letter-spacing: 0.09em;
             }
-
             .aqv-answer-title {
                 margin: 0 !important;
                 color: #073F4A !important;
                 font-size: 1.6rem !important;
                 font-weight: 760 !important;
             }
-
             .aqv-answer-subtitle {
                 margin: 0.4rem 0 0;
                 color: #607985;
                 font-size: 0.9rem;
             }
-
-            .st-key-aqvastar_answer_card [data-testid="stDataFrame"] {
-                max-width: 100%;
+            /* Keep technical information visually secondary and readable. */
+            .st-key-aqvastar_answer_card [data-testid="stExpander"] {
+                margin-top: 0.65rem;
+                border: 1px solid #D5E7EA !important;
+                border-radius: 10px !important;
+                background: #F4FAFB !important;
+                overflow: hidden;
             }
-
+            .st-key-aqvastar_answer_card [data-testid="stExpander"] summary {
+                background: #F4FAFB !important;
+                color: #245260 !important;
+            }
+            .st-key-aqvastar_answer_card [data-testid="stExpander"] summary p,
+            .st-key-aqvastar_answer_card [data-testid="stExpander"] summary span {
+                color: #245260 !important;
+                font-weight: 600 !important;
+            }
+            .st-key-aqvastar_answer_card [data-testid="stExpander"] summary:hover {
+                background: #E8F5F7 !important;
+            }
+            .st-key-aqvastar_answer_card [data-testid="stExpander"] [data-testid="stJson"] {
+                border-radius: 8px;
+            }
+            .st-key-aqvastar_answer_card [data-testid="stExpander"] pre {
+                max-height: 24rem;
+                overflow: auto;
+            }
             .st-key-aqvastar_answer_card [data-testid="stAlert"] {
                 margin-top: 0.75rem;
                 border: 1px solid #E8D59A;
@@ -349,7 +349,6 @@ def render_ask_aqvastar() -> None:
                 background: #FFF8E5;
                 color: #654F16;
             }
-
             .st-key-aqvastar_answer_card [data-testid="stAlert"] p {
                 color: #654F16 !important;
             }
@@ -371,22 +370,15 @@ def render_ask_aqvastar() -> None:
             unsafe_allow_html=True,
         )
 
-        with st.form(
-            "aqvastar_question_form",
-            clear_on_submit=False,
-        ):
-            input_col, button_col = st.columns(
-                [5, 1.25],
-                gap="small",
-            )
+        with st.form("aqvastar_question_form", clear_on_submit=False):
+            input_col, button_col = st.columns([5, 1.25], gap="small")
 
             with input_col:
                 question = st.text_input(
                     "Ask a question",
                     key="aqvastar_question",
                     placeholder=(
-                        "e.g. Which products drove the change "
-                        "in revenue?"
+                        "e.g. Which products drove the change in revenue?"
                     ),
                     label_visibility="collapsed",
                 )
@@ -411,15 +403,19 @@ def render_ask_aqvastar() -> None:
             "Which products generate the most revenue?",
             "Which customers have reduced their purchases?",
             "How are discounts affecting sales?",
+            "How much tax was collected, split by CGST, SGST and IGST?",
+            "What is revenue before tax versus after tax?",
+            "Which customer groups generate the most revenue?",
+            "Which payment modes are used most often?",
+            "How is revenue distributed across ERP territories?",
         ]
 
-        for row_start in (0, 2):
+        for row_start in range(0, len(suggestions), 2):
             suggestion_cols = st.columns(2, gap="medium")
 
-            for offset, (col, suggested_question) in enumerate(zip(
-                suggestion_cols,
-                suggestions[row_start:row_start + 2],
-            )):
+            for offset, (col, suggested_question) in enumerate(
+                zip(suggestion_cols, suggestions[row_start:row_start + 2])
+            ):
                 suggestion_index = row_start + offset
                 with col:
                     with st.container(
@@ -435,20 +431,37 @@ def render_ask_aqvastar() -> None:
                             type="tertiary",
                         )
 
-        if submitted:
-            if question.strip():
-                st.session_state.pop("aqvastar_answer_result", None)
-                st.session_state.pop("aqvastar_answer_error", None)
+        # A form submission or a suggestion click triggers the same pipeline.
+        suggestion_pending = st.session_state.pop(
+            "aqvastar_submit_pending",
+            False,
+        )
+        should_process = submitted or suggestion_pending
 
+        if should_process:
+            query = st.session_state.get("aqvastar_question", "").strip()
+            st.session_state.pop("aqvastar_answer_result", None)
+            st.session_state.pop("aqvastar_answer_error", None)
+
+            if not query:
+                st.warning("Enter a question or choose one of the suggestions.")
+            else:
+                orchestrator = None
                 try:
-                    from ai.aqvastar_assistant import answer_question
+                    from ai.assistant_orchestrator import AssistantOrchestrator
 
-                    with st.spinner("Analyzing your sales data..."):
-                        st.session_state["aqvastar_answer_result"] = (
-                            answer_question(question.strip())
+                    with st.spinner("AQVASTAR is analyzing your sales data..."):
+                        orchestrator = AssistantOrchestrator()
+                        result = orchestrator.process_query(query)
+
+                    st.session_state["aqvastar_answer_result"] = result
+
+                    if not result.get("success"):
+                        st.session_state["aqvastar_answer_error"] = result.get(
+                            "error",
+                            result.get("response", "Unable to generate an answer."),
                         )
-                except (RuntimeError, ValueError, FileNotFoundError) as exc:
-                    st.session_state["aqvastar_answer_error"] = str(exc)
+
                 except Exception as exc:
                     error_message = str(exc)
                     normalized_error = error_message.upper()
@@ -472,16 +485,14 @@ def render_ask_aqvastar() -> None:
                             "Please try again. If the issue persists, "
                             "check the terminal for the error details."
                         )
-                        print(f"AQVASTAR Gemini error: {error_message}")
-            else:
-                st.warning(
-                    "Enter a question or choose one of the suggestions."
-                )
+                        print(f"AQVASTAR AI error: {error_message}")
+                finally:
+                    if orchestrator is not None:
+                        orchestrator.close()
 
         answer_error = st.session_state.get("aqvastar_answer_error")
         answer_result = st.session_state.get("aqvastar_answer_result")
 
-        # Keep both successful answers and errors inside one bounded response card.
         if answer_error or answer_result:
             with st.container(key="aqvastar_answer_card", border=False):
                 st.markdown(
@@ -491,7 +502,7 @@ def render_ask_aqvastar() -> None:
                         <h2 class="aqv-answer-title">Your sales insights</h2>
                         <p class="aqv-answer-subtitle">
                             Findings based on your sales data, with supporting
-                            evidence and recommended next steps.
+                            context and recommended next steps.
                         </p>
                     </div>
                     """,
@@ -500,32 +511,42 @@ def render_ask_aqvastar() -> None:
 
                 if answer_error:
                     st.warning(answer_error, icon="⚠️")
-                elif answer_result:
-                    st.markdown(answer_result.get("answer", "No answer was returned."))
+                elif isinstance(answer_result, dict):
+                    st.markdown(
+                        answer_result.get(
+                            "response",
+                            "No answer was returned.",
+                        )
+                    )
 
-                    display_evidence = answer_result.get("display_evidence", {})
-                    evidence_table = display_evidence.get("table")
+                    engines_used = answer_result.get("engines_used", [])
+                    if engines_used:
+                        engine_labels = {
+                            "kpi": "Sales Performance",
+                            "product": "Product Analytics",
+                            "customer": "Customer Analytics",
+                            "regional": "Regional Analytics",
+                            "pricing": "Pricing Analytics",
+                            "forecast": "Sales Forecasting",
+                        }
+                        readable_engines = [
+                            engine_labels.get(str(engine).lower(), str(engine).replace("_", " ").title())
+                            for engine in engines_used
+                        ]
+                        st.caption(
+                            "✓ Analysis powered by "
+                            + " · ".join(readable_engines)
+                        )
 
-                    if isinstance(evidence_table, pd.DataFrame):
-                        if not evidence_table.empty:
-                            st.markdown(
-                                f"**{display_evidence.get('title', 'Supporting data')}**"
-                            )
-                            st.dataframe(
-                                evidence_table,
-                                use_container_width=True,
-                                hide_index=True,
-                            )
-                        else:
-                            st.caption(
-                                "No matching rows were found for this comparison."
-                            )
-
-                    data_notes = answer_result.get("data_notes", [])
-                    if data_notes:
-                        with st.expander("About this analysis"):
-                            for note in data_notes:
-                                st.markdown(f"- {note}")
+                    errors = answer_result.get("errors", [])
+                    if errors:
+                        st.warning(
+                            "Some analytics engines encountered issues "
+                            "while retrieving data."
+                        )
+                        with st.expander("View warnings"):
+                            for error in errors:
+                                st.markdown(f"- {error}")
 
 # ============================================================
 # SECTION HEADING
@@ -1041,9 +1062,9 @@ def render_bento_cards() -> None:
 
 
 def _format_upload_number(value: int | float) -> str:
-    """Format upload statistics."""
+    """Format upload statistics using Indian comma grouping."""
 
-    return f"{value:,.0f}"
+    return format_indian_number(value, decimals=0)
 
 
 def _format_upload_size(size_bytes: int) -> str:
@@ -1106,7 +1127,9 @@ def _preview_upload(file_path: Path) -> dict[str, Any]:
                 "validation_report": validation_report,
             }
 
-        clean_df, cleaning_report, data_quality_summary, report_path = preprocess_data(df)
+        clean_df, cleaning_report, data_quality_summary, report_path = preprocess_data(
+            df, header_row
+        )
 
         return {
             "success": True,
@@ -1153,6 +1176,336 @@ def _clear_upload_state() -> None:
     st.session_state.pop("home_upload_hash", None)
 
 
+def _link_single_legacy_upload_if_safe(conn: sqlite3.Connection) -> None:
+    """Link legacy sales rows only when one upload unambiguously owns the whole database."""
+    cursor = conn.cursor()
+
+    # Do not attempt migration if the ownership column is unavailable.
+    sales_columns = {
+        str(row["name"])
+        for row in cursor.execute("PRAGMA table_info(sales)").fetchall()
+    }
+    if "upload_id" not in sales_columns:
+        return
+
+    history = cursor.execute(
+        """
+        SELECT id, rows_inserted
+        FROM upload_history
+        WHERE UPPER(COALESCE(status, '')) = 'SUCCESS'
+        """
+    ).fetchall()
+
+    # Require exactly one successful upload and no other upload-history entries.
+    total_history = int(
+        cursor.execute("SELECT COUNT(*) FROM upload_history").fetchone()[0]
+    )
+    if len(history) != 1 or total_history != 1:
+        return
+
+    upload_id = int(history[0]["id"])
+    expected_rows = int(history[0]["rows_inserted"] or 0)
+
+    total_sales = int(
+        cursor.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
+    )
+    unlinked_sales = int(
+        cursor.execute(
+            "SELECT COUNT(*) FROM sales WHERE upload_id IS NULL"
+        ).fetchone()[0]
+    )
+    already_linked = int(
+        cursor.execute(
+            "SELECT COUNT(*) FROM sales WHERE upload_id = ?",
+            (upload_id,),
+        ).fetchone()[0]
+    )
+
+    # Link only if every sales row is unlinked and the counts exactly match
+    # the sole successful upload's recorded inserted-row count.
+    if (
+        expected_rows > 0
+        and total_sales == expected_rows
+        and unlinked_sales == total_sales
+        and already_linked == 0
+    ):
+        cursor.execute(
+            "UPDATE sales SET upload_id = ? WHERE upload_id IS NULL",
+            (upload_id,),
+        )
+        conn.commit()
+
+
+def _get_upload_management_rows() -> list[dict[str, Any]]:
+    """Return every upload with the number of sales rows owned by it."""
+    conn = get_connection()
+    try:
+        _link_single_legacy_upload_if_safe(conn)
+        rows = conn.execute(
+            """
+            SELECT
+                h.id,
+                h.upload_timestamp,
+                h.file_name,
+                h.rows_inserted,
+                h.rows_skipped,
+                h.status,
+                COUNT(s.id) AS linked_rows
+            FROM upload_history AS h
+            LEFT JOIN sales AS s ON s.upload_id = h.id
+            GROUP BY h.id
+            ORDER BY h.upload_timestamp DESC, h.id DESC
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def _delete_uploads(upload_ids: list[int]) -> int:
+    """Delete selected upload records and only the sales rows they own."""
+    if not upload_ids:
+        return 0
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        placeholders = ",".join("?" for _ in upload_ids)
+
+        # A legacy upload with inserted rows but no ownership links cannot
+        # be safely deleted. Validate again inside the transaction.
+        cursor.execute(
+            f"""
+            SELECT h.id, h.rows_inserted, COUNT(s.id) AS linked_rows
+            FROM upload_history AS h
+            LEFT JOIN sales AS s ON s.upload_id = h.id
+            WHERE h.id IN ({placeholders})
+            GROUP BY h.id
+            """,
+            upload_ids,
+        )
+        selected = cursor.fetchall()
+        for row in selected:
+            if int(row["rows_inserted"]) > 0 and int(row["linked_rows"]) != int(row["rows_inserted"]):
+                raise ValueError(
+                    "One or more selected uploads contain legacy records "
+                    "that cannot be safely matched to a source file."
+                )
+
+        cursor.execute(
+            f"DELETE FROM sales WHERE upload_id IN ({placeholders})",
+            upload_ids,
+        )
+        deleted_rows = int(cursor.rowcount)
+        cursor.execute(
+            f"DELETE FROM upload_history WHERE id IN ({placeholders})",
+            upload_ids,
+        )
+        conn.commit()
+        return deleted_rows
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _render_upload_history() -> None:
+    """Render file management separately from the basic upload control."""
+    # Reset widget values before their widgets are instantiated on this rerun.
+    if st.session_state.pop("home_upload_reset_controls", False):
+        st.session_state["home_upload_delete_confirm"] = False
+        st.session_state["home_upload_edit_mode"] = False
+
+    history = _get_upload_management_rows()
+    if not history:
+        return
+
+    st.markdown(
+        """
+        <style>
+        .aq-upload-history-title {
+            color: #063B49;
+            font-size: 0.70rem;
+            font-weight: 850;
+            letter-spacing: 0.105em;
+            text-transform: uppercase;
+            margin: 1rem 0 0.5rem;
+        }
+        .aq-history-card {
+            padding: 0.9rem 1rem;
+            border: 1px solid #D7EAED;
+            border-radius: 14px;
+            background: rgba(255,255,255,0.82);
+        }
+        .aq-history-name {
+            color: #063B49;
+            font-size: 0.84rem;
+            font-weight: 750;
+            overflow-wrap: anywhere;
+        }
+        .aq-history-meta {
+            color: #71858D;
+            font-size: 0.70rem;
+            margin-top: 0.15rem;
+        }
+        .aq-history-stat {
+            color: #245260;
+            font-size: 0.78rem;
+            font-weight: 650;
+        }
+        .aq-history-status {
+            color: #16845B;
+            font-size: 0.69rem;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+        }
+        .st-key-aq_upload_history [data-testid="stCheckbox"] {
+            padding-top: 0.2rem;
+        }
+        .st-key-aq_upload_history [data-testid="stCheckbox"] label {
+            cursor: pointer !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.expander(f"Manage uploaded files · {len(history)}", expanded=False):
+        st.markdown(
+            '<div class="aq-upload-history-title">Uploaded files</div>',
+            unsafe_allow_html=True,
+        )
+
+        with st.container(key="aq_upload_history", border=True):
+            top_left, top_right = st.columns([3, 1])
+            with top_left:
+                st.markdown(
+                    f"**{len(history):,} file(s) uploaded**"
+                )
+                st.caption("Manage files imported into your sales database")
+            with top_right:
+                edit_mode = st.toggle(
+                    "Edit files",
+                    key="home_upload_edit_mode",
+                    help="Turn this on to select files for removal.",
+                )
+
+            if edit_mode:
+                st.info(
+                    "Select the checkbox beside each file you want to remove. "
+                    "Deletion also removes the sales records created by that upload."
+                )
+
+            selected_ids: list[int] = []
+
+            for row in history:
+                upload_id = int(row["id"])
+                inserted = int(row["rows_inserted"] or 0)
+                linked = int(row["linked_rows"] or 0)
+                skipped = int(row["rows_skipped"] or 0)
+                safely_removable = inserted == 0 or linked == inserted
+
+                with st.container(border=False):
+                    if edit_mode and safely_removable:
+                        selection_col, details_col, new_col, existing_col, status_col = (
+                            st.columns([0.35, 3.5, 0.9, 1.0, 0.9], vertical_alignment="center")
+                        )
+                        with selection_col:
+                            is_selected = st.checkbox(
+                                f"Select {row['file_name']}",
+                                key=f"home_upload_select_{upload_id}",
+                                label_visibility="collapsed",
+                            )
+                            if is_selected:
+                                selected_ids.append(upload_id)
+                    else:
+                        details_col, new_col, existing_col, status_col = st.columns(
+                            [3.85, 0.9, 1.0, 0.9],
+                            vertical_alignment="center",
+                        )
+                        if edit_mode and not safely_removable:
+                            with details_col:
+                                st.markdown(
+                                    f'<div class="aq-history-name">{row["file_name"]}</div>',
+                                    unsafe_allow_html=True,
+                                )
+                                st.markdown(
+                                    '<div class="aq-history-meta">'
+                                    f'{row["upload_timestamp"]} · Legacy records cannot be safely removed'
+                                    '</div>',
+                                    unsafe_allow_html=True,
+                                )
+                            with new_col:
+                                st.markdown(f"**{inserted:,}**")
+                            with existing_col:
+                                st.markdown(f"{skipped:,}")
+                            with status_col:
+                                st.markdown(
+                                    f'<div class="aq-history-status">{str(row["status"] or "UNKNOWN").upper()}</div>',
+                                    unsafe_allow_html=True,
+                                )
+                            st.divider()
+                            continue
+
+                    with details_col:
+                        st.markdown(
+                            f'<div class="aq-history-name">{row["file_name"]}</div>',
+                            unsafe_allow_html=True,
+                        )
+                        st.markdown(
+                            f'<div class="aq-history-meta">{row["upload_timestamp"]}</div>',
+                            unsafe_allow_html=True,
+                        )
+                    with new_col:
+                        st.markdown(
+                            f'<div class="aq-history-stat">{inserted:,} new</div>',
+                            unsafe_allow_html=True,
+                        )
+                    with existing_col:
+                        st.markdown(
+                            f'<div class="aq-history-stat">{skipped:,} existing</div>',
+                            unsafe_allow_html=True,
+                        )
+                    with status_col:
+                        status = str(row["status"] or "UNKNOWN").upper()
+                        st.markdown(
+                            f'<div class="aq-history-status">{status}</div>',
+                            unsafe_allow_html=True,
+                        )
+
+                st.divider()
+
+            if edit_mode and selected_ids:
+                st.warning(
+                    f"{len(selected_ids)} file(s) selected. "
+                    "This permanently removes their linked sales records."
+                )
+                confirm = st.checkbox(
+                    "I understand. Permanently remove the selected files and their sales data.",
+                    key="home_upload_delete_confirm",
+                )
+                if st.button(
+                    f"Remove {len(selected_ids)} selected file(s)",
+                    type="primary",
+                    disabled=not confirm,
+                    key="home_confirm_remove_uploads",
+                ):
+                    try:
+                        deleted_rows = _delete_uploads(selected_ids)
+                        # Defer widget-state resets until the next rerun.
+                        st.session_state["home_upload_reset_controls"] = True
+                        st.success(
+                            f"Removed {len(selected_ids)} file(s) and "
+                            f"{deleted_rows:,} linked sales records."
+                        )
+                        st.rerun()
+                    except (sqlite3.Error, ValueError) as exc:
+                        st.error(f"Could not remove the selected files: {exc}")
+            elif edit_mode:
+                st.caption("No files selected yet.")
+
+
 def render_data_upload() -> None:
     """Render the data overview and upload workflow as one unified panel."""
 
@@ -1166,7 +1519,7 @@ def render_data_upload() -> None:
 
             .st-key-aq_upload_panel {
                 margin: 0.4rem 0 2.8rem 0;
-                padding: 1.55rem 1.55rem 1.4rem 1.55rem;
+                padding: 1.45rem 1.5rem 1.25rem 1.5rem;
                 border: 1px solid #CFE7EA !important;
                 border-radius: 24px !important;
                 background:
@@ -1199,21 +1552,21 @@ def render_data_upload() -> None:
                 font-weight: 850;
                 letter-spacing: -0.045em;
                 line-height: 1.08;
-                margin: 0 0 0.38rem 0;
+                margin: 0 0 0.32rem 0;
             }
 
             .aq-upload-subheading {
                 color: #527080;
                 font-size: 0.82rem;
                 line-height: 1.5;
-                margin: 0 0 1.05rem 0;
+                margin: 0 0 0.9rem 0;
             }
 
             /* Small metric boxes inside the main panel. */
             .aq-upload-stat {
-                min-height: 105px;
+                min-height: 96px;
                 box-sizing: border-box;
-                padding: 1rem 1.05rem;
+                padding: 0.9rem 1rem;
                 border-radius: 16px;
                 border: 1px solid #D7EAED;
                 background: rgba(255, 255, 255, 0.72);
@@ -1252,354 +1605,110 @@ def render_data_upload() -> None:
                 margin-top: 0.36rem;
             }
 
-            /* =====================================================
-               CLEAN UPLOAD ROW
-               Keep Streamlit's native horizontal columns.
-               Only control vertical centering and spacing.
-               ===================================================== */
-
-            .aq-upload-zone {
-                margin-top: 0.85rem;
-                min-height: 72px;
-                box-sizing: border-box;
-            }
-
-            .aq-upload-zone-title {
-                color: #063B49;
-                font-size: 0.98rem;
-                font-weight: 850;
-                letter-spacing: -0.025em;
-                line-height: 1.2;
-                margin: 0 0 0.28rem 0;
-            }
-
-            .aq-upload-zone-text {
-                color: #607782;
-                font-size: 0.70rem;
-                line-height: 1.35;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                margin: 0;
-            }
-
-            .aq-upload-icon {
-                width: 48px;
-                height: 48px;
-                border-radius: 14px;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                background: #E7F8FA;
-                border: 1px solid #CBECEF;
-                box-sizing: border-box;
-                margin: 0 auto;
-            }
-
-            .aq-upload-icon svg {
-                width: 25px;
-                height: 25px;
-                display: block;
-            }
-
-            /* One horizontal row. Do NOT turn this into CSS grid. */
-            /* Grid, not flex: column widths are fixed by the
-               PARENT's grid-template-columns, not by each
-               column's own flex-basis. Streamlit re-asserts an
-               inline !important flex-basis/width on the column
-               divs on every layout pass, which beats an external
-               !important flex rule on those same divs. It has no
-               such claim on the container's grid tracks, so this
-               is what actually holds the layout in place. The
-               inter-column spacing lives here too, as column-gap
-               — Streamlit also forces padding: 0 !important
-               inline on the column divs, which silently ate any
-               spacing set via their padding. */
-            .st-key-aq_upload_zone [data-testid="stHorizontalBlock"] {
-                display: grid !important;
-                grid-template-columns: 48px minmax(0, 1fr) auto !important;
-                align-items: center !important;
-                width: 100% !important;
-                min-height: 92px !important;
-                column-gap: 0.75rem !important;
-                row-gap: 0 !important;
-            }
-
-            .st-key-aq_upload_zone [data-testid="column"] {
-                display: flex !important;
-                align-items: center !important;
-                min-height: 72px !important;
-                height: auto !important;
-                padding: 0 !important;
-                margin: 0 !important;
-                box-sizing: border-box !important;
-            }
-
-            .st-key-aq_upload_zone [data-testid="column"] > div {
-                width: 100% !important;
-                display: flex !important;
-                align-items: center !important;
-                min-height: 72px !important;
-                margin: 0 !important;
-                padding: 0 !important;
-                box-sizing: border-box !important;
-            }
-
-            /* Per-column spacing now comes entirely from the
-               container's column-gap above, not from padding on
-               these divs — Streamlit forces padding: 0 !important
-               inline on them, which ate any gap set here before.
-               justify-content still controls how each cell's own
-               content sits inside its track. */
-            .st-key-aq_upload_zone [data-testid="column"]:nth-child(1) {
-                justify-content: center !important;
-                flex: 0 0 48px !important;
-                width: 48px !important;
-            }
-
-            .st-key-aq_upload_zone [data-testid="column"]:nth-child(2) {
-                justify-content: flex-start !important;
-                flex: 1 1 auto !important;
-                width: auto !important;
-                min-width: 0 !important;
-            }
-
-            /* Right side (3rd column) - Updated for perfect vertical alignment */
-            .st-key-aq_upload_zone [data-testid="column"]:nth-child(3) {
-                justify-content: center !important;
-                align-items: center !important;
-                display: flex !important;
-                flex-direction: column !important;
-                flex: 0 0 auto !important;
-                width: auto !important;
-                height: 100% !important;
-            }
-
-            /* Center the vertical block and prevent it from stretching */
-            .st-key-aq_upload_zone [data-testid="column"]:nth-child(3) [data-testid="stVerticalBlock"] {
-                display: flex !important;
-                flex-direction: column !important;
-                align-items: center !important;
-                justify-content: center !important;
-                gap: 0.4rem !important;
-                width: auto !important;
-                height: auto !important; /* Changed to auto to prevent stretching */
-            }
-
-            /* Remove Streamlit's default element margins to fix the "too high / too low" gap */
-            .st-key-aq_upload_zone [data-testid="column"]:nth-child(3) [data-testid="stVerticalBlock"] > div {
-                margin: 0 !important;
-                padding: 0 !important;
-            }
-
-            .aq-upload-copy {
-                width: 100%;
-                display: flex;
-                flex-direction: column;
-                justify-content: center;
-                margin: 0 !important;
-            }
-
-            .aq-upload-helper-wrap {
-                width: auto;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                margin: 0 !important;
-                padding: 0 !important;
-            }
-
-            .aq-upload-helper {
-                color: #71858D;
-                font-size: 0.64rem;
-                line-height: 1.35;
-                margin: 0 !important;
-                text-align: center;
-                white-space: nowrap;
-            }
-
-            .st-key-aq_upload_zone .stMarkdown,
-            .st-key-aq_upload_zone .stMarkdown > div {
-                width: 100% !important;
-                margin: 0 !important;
-                padding: 0 !important;
-            }
-
-            /* =====================================================
-               STREAMLIT UPLOADER
-               ===================================================== */
-
-               Compact, clean and teal. The native dark button is
-               explicitly overridden across Streamlit button variants.
-               ===================================================== */
-
-            .st-key-aq_upload_zone div[data-testid="stFileUploader"] {
-                width: 100% !important;
-                margin: 0 !important;
-                padding: 0 !important;
-            }
-
-            .st-key-aq_upload_zone div[data-testid="stFileUploader"] section {
-                width: 100% !important;
-                min-height: 52px !important;
-                height: 52px !important;
-                margin: 0 !important;
-                padding: 0 !important;
-                border: 0 !important;
-                background: transparent !important;
-                box-shadow: none !important;
-            }
-
-            .st-key-aq_upload_zone div[data-testid="stFileUploaderDropzone"] {
-                display: flex !important;
-                align-items: center !important;
-                justify-content: center !important;
-                width: 100% !important;
-                min-height: 52px !important;
-                height: 52px !important;
-                box-sizing: border-box !important;
-                padding: 0 !important;
-                border: 0 !important;
-                border-radius: 0 !important;
-                background: transparent !important;
-                box-shadow: none !important;
-            }
-
-            .st-key-aq_upload_zone div[data-testid="stFileUploaderDropzone"] > div {
-                display: flex !important;
-                align-items: center !important;
-                justify-content: center !important;
-                width: 100% !important;
-                background: transparent !important;
-            }
-
-            /* Remove the native instructional text. */
-            .st-key-aq_upload_zone
-            div[data-testid="stFileUploaderDropzoneInstructions"],
-            .st-key-aq_upload_zone
-            div[data-testid="stFileUploaderDropzone"] small,
-            .st-key-aq_upload_zone
-            div[data-testid="stFileUploaderDropzone"] label {
-                display: none !important;
-            }
-
-            /* Robustly target Streamlit's native Browse/Upload button. */
-            .st-key-aq_upload_zone div[data-testid="stFileUploader"] button,
-            .st-key-aq_upload_zone div[data-testid="stFileUploaderDropzone"] button,
-            .st-key-aq_upload_zone button[data-testid="stBaseButton-secondary"],
-            .st-key-aq_upload_zone button[kind="secondary"] {
-                position: static !important;
-                transform: none !important;
-                display: inline-flex !important;
-                align-items: center !important;
-                justify-content: center !important;
-                min-width: 145px !important;
-                width: 145px !important;
-                height: 42px !important;
-                min-height: 42px !important;
-                margin: 0 !important;
-                padding: 0 1rem !important;
-                border-radius: 10px !important;
-                border: 1px solid #10AFC0 !important;
-                background: #10AFC0 !important;
-                background-color: #10AFC0 !important;
-                color: #FFFFFF !important;
-                font-size: 0.78rem !important;
-                font-weight: 800 !important;
-                line-height: 1 !important;
-                box-shadow: 0 6px 16px rgba(16, 175, 192, 0.16) !important;
-                opacity: 1 !important;
-            }
-
-            .st-key-aq_upload_zone div[data-testid="stFileUploader"] button:hover,
-            .st-key-aq_upload_zone div[data-testid="stFileUploaderDropzone"] button:hover,
-            .st-key-aq_upload_zone button[data-testid="stBaseButton-secondary"]:hover {
-                background: #0B98A8 !important;
-                background-color: #0B98A8 !important;
-                border-color: #0B98A8 !important;
-                color: #FFFFFF !important;
-            }
-
-            .st-key-aq_upload_zone div[data-testid="stFileUploader"] button *,
-            .st-key-aq_upload_zone div[data-testid="stFileUploaderDropzone"] button *,
-            .st-key-aq_upload_zone button[data-testid="stBaseButton-secondary"] * {
-                color: #FFFFFF !important;
-                fill: none !important;
-                stroke: #FFFFFF !important;
-            }
-
-            .st-key-aq_upload_zone
-            div[data-testid="stFileUploader"] button svg,
-            .st-key-aq_upload_zone
-            div[data-testid="stFileUploaderDropzone"] button svg {
-                color: #FFFFFF !important;
-                fill: none !important;
-                stroke: #FFFFFF !important;
-            }
-
-            .aq-upload-helper {
-                color: #71858D;
-                font-size: 0.64rem;
-                line-height: 1.35;
-                margin: 0 !important;
-                text-align: center;
-                white-space: nowrap;
-            }
-
-            /* Unified inner upload card. */
+            /* Compact upload workspace. Keep Streamlit's native controls intact. */
             .st-key-aq_upload_zone {
-                margin-top: 0.85rem;
-                padding: 0.45rem 0.85rem !important;
-                border: 1.5px dashed #9DDDE3 !important;
-                border-radius: 16px !important;
-                background: rgba(255, 255, 255, 0.62) !important;
-                box-shadow: none !important;
-                box-sizing: border-box !important;
+                margin-top: 1.15rem;
+                padding: 1.05rem 1.15rem 0.8rem;
+                border: 1px solid #D8EAED !important;
+                border-radius: 17px !important;
+                background: rgba(255,255,255,0.78) !important;
+                box-shadow: 0 5px 18px rgba(6,59,73,0.035);
             }
 
-            @media (max-width: 900px) {
-                .st-key-aq_upload_zone {
-                    padding: 0.65rem 0.8rem !important;
-                }
+            .aq-upload-zone-heading {
+                display: flex;
+                align-items: center;
+                gap: 0.65rem;
+                margin-bottom: 0.18rem;
+                color: #063B49;
+                font-size: 1rem;
+                font-weight: 800;
+                letter-spacing: -0.025em;
+            }
 
-                .st-key-aq_upload_zone [data-testid="stHorizontalBlock"] {
-                    display: flex !important;
-                    flex-wrap: wrap !important;
-                    align-items: center !important;
-                    gap: 0.5rem !important;
-                }
+            .aq-upload-zone-mark {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 2rem;
+                height: 2rem;
+                border-radius: 10px;
+                background: #E5F7F8;
+                color: #0799A8;
+                font-size: 1rem;
+            }
 
-                .st-key-aq_upload_zone [data-testid="column"] {
-                    height: auto !important;
-                    min-height: 54px !important;
-                }
+            .aq-upload-zone-copy {
+                margin: 0 0 0.55rem 2.65rem;
+                color: #71858D;
+                font-size: 0.76rem;
+                line-height: 1.4;
+            }
 
-                .st-key-aq_upload_zone [data-testid="column"] > div {
-                    min-height: 54px !important;
-                }
+            .st-key-aq_upload_zone [data-testid="stFileUploader"] {
+                width: 100%;
+                background: transparent !important;
+                color: #245260 !important;
+            }
 
-                .aq-upload-icon-wrap,
-                .aq-upload-copy,
-                .aq-upload-helper-wrap {
-                    height: auto;
-                    min-height: 54px;
-                }
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzone"] {
+                box-sizing: border-box !important;
+                width: 100% !important;
+                min-height: 4.1rem !important;
+                padding: 0.55rem 0.8rem !important;
+                border: 1px dashed #A8DDE2 !important;
+                border-radius: 11px !important;
+                background: #F8FDFD !important;
+                color: #245260 !important;
+            }
 
-                .aq-upload-helper-wrap {
-                    border-left: 0;
-                    padding-left: 0;
-                }
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzone"] button {
+                background: #0AA7B5 !important;
+                color: #FFFFFF !important;
+                border: 1px solid #0AA7B5 !important;
+                border-radius: 9px !important;
+                box-shadow: none !important;
+                font-weight: 650 !important;
+            }
 
-                .aq-upload-zone-text,
-                .aq-upload-helper {
-                    white-space: normal;
-                }
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzone"] button:hover {
+                background: #087F8C !important;
+                border-color: #087F8C !important;
+                color: #FFFFFF !important;
+            }
 
-                .st-key-aq_upload_zone div[data-testid="stFileUploader"] button,
-                .st-key-aq_upload_zone div[data-testid="stFileUploaderDropzone"] button {
-                    min-width: 125px !important;
-                    width: 125px !important;
-                }
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzone"] button p,
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzone"] button span {
+                color: #FFFFFF !important;
+            }
+
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzoneInstructions"],
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzoneInstructions"] span,
+            .st-key-aq_upload_zone [data-testid="stFileUploaderDropzoneInstructions"] small {
+                color: #607782 !important;
+            }
+
+            .st-key-aq_upload_zone [data-testid="stFileUploader"] section {
+                background: transparent !important;
+            }
+
+            /* Give the file manager a distinct but quiet surface. */
+            .st-key-aq_upload_panel [data-testid="stExpander"] {
+                margin-top: 0.9rem;
+                border: 1px solid #D8EAED !important;
+                border-radius: 13px !important;
+                background: rgba(255,255,255,0.68) !important;
+                overflow: hidden;
+            }
+
+            .st-key-aq_upload_panel [data-testid="stExpander"] summary {
+                padding: 0.2rem 0.35rem;
+                color: #245260 !important;
+                font-weight: 650;
+            }
+
+            .st-key-aq_upload_panel [data-testid="stExpander"] summary:hover {
+                background: #F0FAFB !important;
             }
 
             /* Uploaded file row. */
@@ -1739,79 +1848,25 @@ def render_data_upload() -> None:
                     unsafe_allow_html=True,
                 )
 
-        # Upload section: a real Streamlit container keeps every
-        # element inside the same visual card. This avoids the
-        # layout-breaking behavior caused by wrapping Streamlit
-        # widgets inside raw HTML divs.
-        with st.container(border=False, key="aq_upload_zone"):
-            # Changed from 4 columns to 3 columns to match the CSS grid
-            upload_columns = st.columns(
-                [0.62, 3.05, 3.6],
-                gap="small",
+        with st.container(key="aq_upload_zone", border=True):
+            st.markdown(
+                '<div class="aq-upload-zone-heading">'
+                '<span class="aq-upload-zone-mark">↑</span>'
+                '<span>Add Sales Register</span>'
+                '</div>'
+                '<div class="aq-upload-zone-copy">'
+                'Add an Excel sales register to refresh your business intelligence.'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+            uploaded_file = st.file_uploader(
+                "Choose a sales register",
+                type=["xlsx", "xls"],
+                key="home_sales_uploader",
+                help="Excel files only · XLSX / XLS · Existing records are protected.",
             )
 
-            with upload_columns[0]:
-                st.markdown(
-                    '''
-                    <div class="aq-upload-icon">
-                        <svg width="25" height="25" viewBox="0 0 24 24"
-                             fill="none"
-                             xmlns="http://www.w3.org/2000/svg">
-                            <path d="M12 16V4"
-                                  stroke="#10AFC0"
-                                  stroke-width="2"
-                                  stroke-linecap="round"/>
-                            <path d="M7 9L12 4L17 9"
-                                  stroke="#10AFC0"
-                                  stroke-width="2"
-                                  stroke-linecap="round"
-                                  stroke-linejoin="round"/>
-                            <path d="M5 14V18.5C5 19.3284 5.67157 20 6.5 20H17.5C18.3284 20 19 19.3284 19 18.5V14"
-                                  stroke="#10AFC0"
-                                  stroke-width="2"
-                                  stroke-linecap="round"/>
-                        </svg>
-                    </div>
-                    ''',
-                    unsafe_allow_html=True,
-                )
-
-            with upload_columns[1]:
-                st.markdown(
-                    '''
-                    <div class="aq-upload-copy">
-                        <div class="aq-upload-zone-title">
-                            Add Sales Register
-                        </div>
-                        <div class="aq-upload-zone-text">
-                            Excel files only · XLSX / XLS · Existing records are protected
-                        </div>
-                    </div>
-                    ''',
-                    unsafe_allow_html=True,
-                )
-
-            with upload_columns[2]:
-                uploaded_file = st.file_uploader(
-                    "Sales register file",
-                    type=["xlsx", "xls"],
-                    label_visibility="collapsed",
-                    key="home_sales_uploader",
-                    help="Upload an Excel sales register.",
-                )
-
-                st.markdown(
-                    '''
-                    <div class="aq-upload-helper-wrap">
-                        <div class="aq-upload-helper">
-                            Drag and drop your file here or click to browse
-                        </div>
-                    </div>
-                    ''',
-                    unsafe_allow_html=True,
-                )
-
-
+        _render_upload_history()
 
         if uploaded_file is None:
             return
@@ -1969,43 +2024,6 @@ def render_data_upload() -> None:
                     )
                 )
 
-        history = SalesQueries.get_upload_history(limit=5)
-
-        if history:
-            st.markdown(
-                '<div class="aq-upload-history-title">Recent Uploads</div>',
-                unsafe_allow_html=True,
-            )
-
-            history_df = pd.DataFrame(history).rename(
-                columns={
-                    "upload_timestamp": "Date",
-                    "file_name": "File",
-                    "rows_inserted": "New",
-                    "rows_skipped": "Existing",
-                    "status": "Status",
-                }
-            )
-
-            history_columns = [
-                "Date",
-                "File",
-                "New",
-                "Existing",
-                "Status",
-            ]
-
-            available_columns = [
-                column
-                for column in history_columns
-                if column in history_df.columns
-            ]
-
-            st.dataframe(
-                history_df[available_columns],
-                use_container_width=True,
-                hide_index=True,
-            )
 
 
 # ============================================================

@@ -37,7 +37,8 @@ from dashboards.components.theme import (
 )
 from engines.customer_engine import CustomerEngine
 from database.queries import SalesQueries
-
+from utils.category_filter import render_category_filter
+from utils.formatters import format_inr, format_indian_number
 
 # ============================================================
 # DESIGN SYSTEM
@@ -65,32 +66,15 @@ SHADOW_DARK = "0 14px 34px rgba(2, 42, 53, 0.15)"
 
 
 def format_currency(value: float) -> str:
-    """Format a number using compact Indian dashboard currency notation."""
+    """Format currency using the shared Indian INR formatter."""
 
-    numeric_value = float(value)
-    absolute_value = abs(numeric_value)
-
-    if absolute_value >= 1_000_000_000:
-        return f"₹{numeric_value / 1_000_000_000:.2f}B"
-
-    if absolute_value >= 1_000_000:
-        return f"₹{numeric_value / 1_000_000:.2f}M"
-
-    if absolute_value >= 1_000:
-        return f"₹{numeric_value / 1_000:.1f}K"
-
-    return f"₹{numeric_value:,.0f}"
+    return format_inr(value, decimals=2, compact=True)
 
 
 def format_number(value: float) -> str:
-    """Format a dashboard number."""
+    """Format numeric values using Indian digit grouping."""
 
-    numeric_value = float(value)
-
-    if numeric_value.is_integer():
-        return f"{int(numeric_value):,}"
-
-    return f"{numeric_value:,.1f}"
+    return format_indian_number(value, decimals=1)
 
 
 def format_percentage(value: float) -> str:
@@ -209,6 +193,50 @@ def _call_dataframe_method(
         pass
 
     return pd.DataFrame()
+
+
+def _get_active_category_label() -> str:
+    """Return the currently selected category label for display.
+
+    The category filter implementation is external to this dashboard,
+    so multiple common session-state keys are checked and the first
+    non-empty value wins. If no filter is active, "All Categories" is
+    returned, which matches the filter's unfiltered state.
+    """
+
+    for key in (
+        "selected_item_group",
+        "selected_category",
+        "category",
+        "category_filter",
+        "selected_category_filter",
+        "category_selector",
+        "category_select",
+        "selected_categories",
+    ):
+        value = st.session_state.get(key)
+
+        if value is None:
+            continue
+
+        if isinstance(value, (list, tuple, set)):
+            values = [
+                str(item).strip()
+                for item in value
+                if str(item).strip()
+            ]
+
+            if values:
+                return ", ".join(values)
+
+            continue
+
+        text = str(value).strip()
+
+        if text and text.lower() not in ("all", "all categories", "none"):
+            return text
+
+    return "All Categories"
 
 
 # ============================================================
@@ -985,6 +1013,38 @@ def inject_dashboard_css() -> None:
         }}
 
         /* ==================================================
+           ANALYSIS CONTEXT LABEL
+           ================================================== */
+
+        .analysis-context {{
+            position: relative;
+            z-index: 2;
+            margin: 0 0 0.85rem;
+            color: rgba(255,255,255,0.72);
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            line-height: 1.4;
+        }}
+
+        .analysis-context-label {{
+            color: rgba(255,255,255,0.55);
+            font-weight: 700;
+            margin-right: 0.35rem;
+        }}
+
+        .analysis-context-value {{
+            display: inline-block;
+            padding: 0.15rem 0.55rem;
+            border-radius: 999px;
+            background: rgba(59,208,216,0.18);
+            color: #3BD0D8;
+            font-weight: 800;
+            letter-spacing: 0.03em;
+            font-size: 0.70rem;
+        }}
+
+        /* ==================================================
            EXECUTIVE SUMMARY
            ================================================== */
 
@@ -1318,6 +1378,29 @@ def inject_dashboard_css() -> None:
             .abc-summary {{
                 grid-template-columns: 1fr;
             }}
+        }}
+
+        /* ==================================================
+           ABC CUSTOMER TABLE - DARK SECTION TEXT FIX
+           ================================================== */
+
+        .st-key-revenue_contribution_section h3 {{
+            color: #FFFFFF !important;
+        }}
+
+        .st-key-revenue_contribution_section
+        [data-testid="stCaptionContainer"] {{
+            color: #D6EAF0 !important;
+        }}
+
+        .st-key-revenue_contribution_section
+        [data-testid="stDataFrame"] {{
+            --gdg-text-dark: #FFFFFF;
+            --gdg-text-medium: #D6EAF0;
+            --gdg-bg-cell: #0B5261;
+            --gdg-bg-cell-medium: #104F5C;
+            --gdg-bg-header: #083F4D;
+            --gdg-border-color: rgba(255, 255, 255, 0.15);
         }}
 
         </style>
@@ -1741,6 +1824,73 @@ def render_customer_lookup(
 
     st.markdown(profile_html, unsafe_allow_html=True)
 
+    orders_state_key = f"customer_orders_{selected_customer}"
+    if orders_state_key not in st.session_state:
+        st.session_state[orders_state_key] = False
+
+    show_orders = bool(st.session_state[orders_state_key])
+    if st.button(
+        "Hide Order History" if show_orders else "View Order History",
+        key=f"toggle_{orders_state_key}",
+        use_container_width=False,
+    ):
+        st.session_state[orders_state_key] = not show_orders
+        show_orders = not show_orders
+
+    if show_orders:
+        sales_df = engine.sales_df.copy()
+        customer_orders = sales_df[
+            sales_df["customer"]
+            .astype(str)
+            .str.strip()
+            .str.casefold()
+            .eq(selected_customer.strip().casefold())
+        ].copy()
+        customer_orders = customer_orders[
+            customer_orders["transaction_type"]
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .eq("sale")
+        ]
+
+        if customer_orders.empty:
+            st.info("No order history is available for this customer.")
+        else:
+            order_history = customer_orders[
+                ["posting_date", "invoice"]
+            ].copy()
+            order_history["posting_date"] = pd.to_datetime(
+                order_history["posting_date"],
+                errors="coerce",
+            )
+            order_history = (
+                order_history
+                .drop_duplicates(subset=["invoice"])
+                .sort_values(
+                    "posting_date",
+                    ascending=False,
+                    na_position="last",
+                    kind="stable",
+                )
+                .rename(
+                    columns={
+                        "posting_date": "Invoice Date",
+                        "invoice": "Invoice Number",
+                    }
+                )
+            )
+            order_history["Invoice Date"] = (
+                order_history["Invoice Date"]
+                .dt.strftime("%d %b %Y")
+            )
+            st.dataframe(
+                order_history,
+                use_container_width=True,
+                hide_index=True,
+                height=300,
+            )
+
 
 # ============================================================
 # KEY ACCOUNTS
@@ -2012,7 +2162,7 @@ def render_top_customer_charts(
 
             figure.update_xaxes(
                 tickprefix="₹",
-                tickformat="~s",
+                tickformat=",.0f",
                 showgrid=True,
                 gridcolor="#E6EFF1",
                 zeroline=False,
@@ -2104,7 +2254,7 @@ def render_top_customer_charts(
             figure.update_layout(**layout)
 
             figure.update_xaxes(
-                tickformat="~s",
+                tickformat=",.0f",
                 showgrid=True,
                 gridcolor="#E6EFF1",
                 zeroline=False,
@@ -2408,10 +2558,13 @@ def render_activity_section(
             unsafe_allow_html=True,
         )
 
-        st.plotly_chart(
+        chart_event = st.plotly_chart(
             lifecycle_figure,
             use_container_width=True,
             config={"displayModeBar": False},
+            key="customer_lifecycle_chart",
+            on_select="rerun",
+            selection_mode="points",
         )
 
     with right:
@@ -2430,6 +2583,253 @@ def render_activity_section(
             use_container_width=True,
             config={"displayModeBar": False},
         )
+
+    # ========================================================
+    # SELECTED LIFECYCLE CUSTOMER DETAILS
+    # ========================================================
+
+    selection = chart_event["selection"]
+    selected_points = selection["points"]
+
+    if selected_points:
+        selected_segment = str(selected_points[0].get("x", ""))
+
+        customer_lists = {
+            "Active": active_df,
+            "Dormant": dormant_df,
+            "New · 30d": new_df,
+        }
+
+        selected_customers = customer_lists.get(
+            selected_segment,
+            pd.DataFrame(),
+        )
+
+        st.markdown(f"### {selected_segment} Customer Details")
+
+        if selected_customers.empty:
+            st.info("No customers found in this category.")
+        else:
+            segment_customer_col = _find_column(
+                selected_customers,
+                (
+                    "customer",
+                    "Customer",
+                    "customer_name",
+                    "Customer Name",
+                    "customer_id",
+                    "Customer ID",
+                ),
+            )
+
+            summary_customer_col = _find_column(
+                summary,
+                (
+                    "customer",
+                    "Customer",
+                    "customer_name",
+                    "Customer Name",
+                    "customer_id",
+                    "Customer ID",
+                ),
+            )
+
+            if segment_customer_col is None or summary_customer_col is None:
+                st.warning(
+                    "Customer identifiers are not available for this selection."
+                )
+            else:
+                revenue_col = _find_column(
+                    summary,
+                    ("Revenue", "revenue", "Total Revenue", "total_revenue"),
+                )
+                quantity_col = _find_column(
+                    summary,
+                    ("Quantity", "quantity", "Total Quantity", "total_quantity"),
+                )
+                orders_col = _find_column(
+                    summary,
+                    ("Orders", "orders", "Total Orders", "total_orders"),
+                )
+                aov_col = _find_column(
+                    summary,
+                    (
+                        "Average_Order_Value",
+                        "average_order_value",
+                        "Avg. Order Value",
+                        "Average Order Value",
+                        "AOV",
+                    ),
+                )
+                last_purchase_col = _find_column(
+                    summary,
+                    (
+                        "Last_Purchase",
+                        "last_purchase",
+                        "Last Purchase",
+                    ),
+                )
+                first_purchase_col = _find_column(
+                    summary,
+                    (
+                        "First_Purchase",
+                        "first_purchase",
+                        "First Purchase",
+                    ),
+                )
+                days_since_last_col = _find_column(
+                    summary,
+                    (
+                        "Days_Since_Last_Purchase",
+                        "days_since_last_purchase",
+                        "Days Since Last Purchase",
+                    ),
+                )
+                days_since_first_col = _find_column(
+                    summary,
+                    (
+                        "Days_Since_First_Purchase",
+                        "days_since_first_purchase",
+                        "Days Since First Purchase",
+                    ),
+                )
+
+                extra_columns_data: dict[str, Any] = {
+                    "customer": (
+                        summary[summary_customer_col]
+                        .astype(str)
+                        .str.strip()
+                    ),
+                }
+
+                if revenue_col is not None:
+                    extra_columns_data["Revenue"] = _numeric_series(
+                        summary, revenue_col
+                    )
+                if quantity_col is not None:
+                    extra_columns_data["Quantity"] = _numeric_series(
+                        summary, quantity_col
+                    )
+                if orders_col is not None:
+                    extra_columns_data["Orders"] = _numeric_series(
+                        summary, orders_col
+                    )
+                if aov_col is not None:
+                    extra_columns_data["Average_Order_Value"] = _numeric_series(
+                        summary, aov_col
+                    )
+                if last_purchase_col is not None:
+                    extra_columns_data["Last_Purchase"] = summary[last_purchase_col].values
+                if first_purchase_col is not None:
+                    extra_columns_data["First_Purchase"] = summary[first_purchase_col].values
+                if days_since_last_col is not None:
+                    extra_columns_data["Days_Since_Last_Purchase"] = _numeric_series(
+                        summary, days_since_last_col
+                    )
+                if days_since_first_col is not None:
+                    extra_columns_data["Days_Since_First_Purchase"] = _numeric_series(
+                        summary, days_since_first_col
+                    )
+
+                # Defensive: a "customer summary" should have one row per
+                # customer, but drop duplicates prevents accidental row
+                # multiplication on the merge.
+                extra_columns = (
+                    pd.DataFrame(extra_columns_data)
+                    .drop_duplicates(subset=["customer"])
+                    .reset_index(drop=True)
+                )
+
+                selected_norm = (
+                    pd.DataFrame(
+                        {
+                            "customer": (
+                                selected_customers[segment_customer_col]
+                                .astype(str)
+                                .str.strip()
+                            ),
+                        }
+                    )
+                    .drop_duplicates()
+                    .reset_index(drop=True)
+                )
+
+                detail_df = selected_norm.merge(
+                    extra_columns,
+                    on="customer",
+                    how="left",
+                )
+
+                total_revenue = (
+                    float(_numeric_series(summary, revenue_col).sum())
+                    if revenue_col is not None
+                    else 0.0
+                )
+
+                if "Revenue" in detail_df.columns:
+                    detail_df["Revenue Contribution (%)"] = (
+                        detail_df["Revenue"] / total_revenue * 100
+                        if total_revenue > 0
+                        else 0.0
+                    )
+
+                detail_df = detail_df.rename(
+                    columns={
+                        "customer": "Customer",
+                        "Revenue": "Revenue",
+                        "Quantity": "Units Purchased",
+                        "Orders": "Orders",
+                        "Average_Order_Value": "Avg. Order Value",
+                        "Last_Purchase": "Last Purchase",
+                        "First_Purchase": "First Purchase",
+                        "Days_Since_Last_Purchase": "Days Since Last Purchase",
+                        "Days_Since_First_Purchase": "Days Since First Purchase",
+                    }
+                )
+
+                st.caption(
+                    f"{len(detail_df):,} customers · "
+                    "Metrics reflect activity within the currently "
+                    "selected category, not full purchasing history."
+                )
+
+                preferred_columns = [
+                    "Customer",
+                    "Revenue",
+                    "Orders",
+                    "Units Purchased",
+                    "Avg. Order Value",
+                    "Revenue Contribution (%)",
+                    "Last Purchase",
+                    "Days Since Last Purchase",
+                    "First Purchase",
+                    "Days Since First Purchase",
+                ]
+
+                visible_columns = [
+                    column for column in preferred_columns
+                    if column in detail_df.columns
+                ]
+
+                if not visible_columns:
+                    st.warning(
+                        "No displayable fields are available for this selection."
+                    )
+                else:
+                    formatted_df = detail_df[visible_columns].style.format(
+                        {
+                            "Revenue": lambda value: format_inr(value, decimals=2, compact=False),
+                            "Avg. Order Value": lambda value: format_inr(value, decimals=2, compact=False),
+                            "Units Purchased": lambda value: format_indian_number(value, decimals=2),
+                            "Revenue Contribution (%)": "{:.2f}%",
+                        },
+                        na_rep="N/A",
+                    )
+                    st.dataframe(
+                        formatted_df,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
 
     st.markdown(
         '<div class="insight-strip" style="margin-top:1.35rem;">'
@@ -2644,6 +3044,37 @@ def render_contribution_section(
 
     cumulative = contribution.cumsum()
 
+    # ========================================================
+    # CUSTOMER-LEVEL ABC CLASSIFICATION
+    # ========================================================
+
+    customer_column = _find_column(
+        summary,
+        ("customer", "Customer", "customer_name", "Customer Name"),
+    )
+
+    if customer_column is None:
+        st.warning("Customer names are not available.")
+        return
+
+    customer_class_df = pd.DataFrame(
+        {
+            "Customer": (
+                summary.loc[positive_revenue.index, customer_column]
+                .astype(str)
+                .to_numpy()
+            ),
+            "Revenue": positive_revenue.to_numpy(),
+            "Contribution (%)": contribution.to_numpy(),
+            "Cumulative (%)": cumulative.to_numpy(),
+        }
+    )
+
+    customer_class_df["ABC Class"] = [
+        "A" if value <= 80.0 else "B" if value <= 95.0 else "C"
+        for value in customer_class_df["Cumulative (%)"]
+    ]
+
     abc_a = cumulative <= 80.0
     abc_b = (
         (cumulative > 80.0)
@@ -2841,30 +3272,6 @@ def render_contribution_section(
         ],
     )
 
-    abc_cards = ""
-
-    class_names = {
-        "A": "High Value",
-        "B": "Medium Value",
-        "C": "Low Value",
-    }
-
-    for position, label in enumerate(("A", "B", "C")):
-        abc_cards += (
-            '<div class="abc-item">'
-            f'<div class="abc-item-label">'
-            f'{label} Customers'
-            '</div>'
-            f'<div class="abc-item-value">'
-            f'{abc_percentages[position]:.1f}% revenue'
-            '</div>'
-            f'<div class="abc-item-sub">'
-            f'{abc_counts[position]:,} customers · '
-            f'{class_names[label]}'
-            '</div>'
-            '</div>'
-        )
-
     cutoff_positions = (
         cumulative.ge(80.0).to_numpy().nonzero()[0]
     )
@@ -2881,6 +3288,24 @@ def render_contribution_section(
         * 100.0
         if len(positive_revenue) > 0
         else 0.0
+    )
+
+    # ========================================================
+    # ANALYSIS CONTEXT LABEL
+    # ========================================================
+
+    active_category_label = _get_active_category_label()
+
+    st.markdown(
+        '<div class="analysis-context">'
+        '<span class="analysis-context-label">'
+        'Analysis based on:'
+        '</span>'
+        '<span class="analysis-context-value">'
+        f'{escape(active_category_label)}'
+        '</span>'
+        '</div>',
+        unsafe_allow_html=True,
     )
 
     left, right = st.columns(
@@ -2906,10 +3331,48 @@ def render_contribution_section(
             config={"displayModeBar": False},
         )
 
-        st.markdown(
-            f'<div class="abc-summary">{abc_cards}</div>',
-            unsafe_allow_html=True,
-        )
+        button_columns = st.columns(3)
+
+        for position, label in enumerate(("A", "B", "C")):
+            with button_columns[position]:
+                if st.button(
+                    (
+                        f"{label} Customers\n"
+                        f"{abc_percentages[position]:.1f}% Revenue · "
+                        f"{abc_counts[position]} Customers"
+                    ),
+                    key=f"abc_class_{label}",
+                    use_container_width=True,
+                ):
+                    st.session_state["selected_abc_class"] = label
+
+        selected_class = st.session_state.get("selected_abc_class")
+
+        if selected_class in ("A", "B", "C"):
+            selected_customers = customer_class_df.loc[
+                customer_class_df["ABC Class"] == selected_class,
+                ["Customer", "Revenue", "Contribution (%)"],
+            ].copy()
+
+            st.markdown(f"### {selected_class} Class Customers")
+            st.caption(
+                f"{len(selected_customers):,} customers in this category."
+            )
+
+            st.dataframe(
+                selected_customers.style.format(
+                    {
+                        "Revenue": lambda value: format_inr(value, decimals=2, compact=False),
+                        "Contribution (%)": "{:.2f}%",
+                    }
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            if st.button("Clear Selection", key="clear_abc_selection"):
+                st.session_state["selected_abc_class"] = None
+                st.rerun()
 
     with right:
         st.markdown(
@@ -2931,15 +3394,23 @@ def render_contribution_section(
             config={"displayModeBar": False},
         )
 
+    a_customer_share = (
+        abc_counts[0] / len(positive_revenue) * 100.0
+        if len(positive_revenue) > 0
+        else 0.0
+    )
+
     st.markdown(
         '<div class="insight-strip dark-insight">'
         '<div class="insight-icon">★</div>'
         '<div>'
-        '<div class="insight-label">Insight</div>'
-        f'Approximately <span class="insight-value">'
-        f'{pareto_customer_percentage:.1f}%'
-        '</span> of customers account for the first 80% of revenue. '
-        'Focus on key accounts while continuing to nurture the broader customer base.'
+        '<div class="insight-label">Customer Revenue Insight</div>'
+        f'<span class="insight-value">{abc_counts[0]:,} customers '
+        f'({a_customer_share:.1f}%)</span> generate '
+        f'<span class="insight-value">{abc_percentages[0]:.1f}% '
+        '</span> of revenue. Prioritize retaining these key accounts '
+        f'and developing the {abc_counts[1]:,} B-category customers '
+        'as the next growth opportunity.'
         '</div>'
         '</div>',
         unsafe_allow_html=True,
@@ -3019,7 +3490,10 @@ def main() -> None:
 
     latest_date = SalesQueries.get_latest_posting_date()
 
+    # Render the category filter immediately below the hero.
+    # Overview intentionally does not render this filter.
     render_page_header(latest_date)
+    render_category_filter()
 
     if summary.empty:
         render_empty_state()

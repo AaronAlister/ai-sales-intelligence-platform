@@ -9,6 +9,7 @@ from utils.constants import (
     DEFAULT_LIMIT,
     MONTH_FORMAT,
 )
+from utils.category_filter import ALL_CATEGORIES, get_selected_category
 
 
 class ProductEngine(BaseEngine):
@@ -51,6 +52,28 @@ class ProductEngine(BaseEngine):
     # Private Helpers
     # =====================================================
 
+    def _category_filter_sql(self) -> tuple[str, tuple[str, ...]]:
+        """Return a safe SQL condition for the selected product category."""
+
+        category = get_selected_category()
+
+        customer_condition = (
+            " AND LOWER(TRIM(COALESCE(customer, ''))) NOT IN (?, ?, ?)"
+        )
+        customer_parameters = (
+            "aqvastar smart flow solutions (internal)",
+            "aqvastar smart flow solutions - w2",
+            "aqvastar smart flow solutions -delhi",
+        )
+
+        if category == ALL_CATEGORIES:
+            return customer_condition, customer_parameters
+
+        return (
+            customer_condition + " AND TRIM(item_group) = ?",
+            (*customer_parameters, category),
+        )
+
     def _product_summary(self) -> pd.DataFrame:
         """
         Combines sales and returns into a single dataframe.
@@ -59,9 +82,13 @@ class ProductEngine(BaseEngine):
         product intelligence reports.
         """
 
+        # Use an outer join so returns without a matching sales key are
+        # retained. Some ERP return rows store the item description in
+        # item_code instead of the original SKU; a left join silently
+        # drops those return values and overstates net product revenue.
         summary = self.product_sales.merge(
             self.product_returns,
-            how="left",
+            how="outer",
             on=["item_code", "item_name"]
         )
 
@@ -70,6 +97,22 @@ class ProductEngine(BaseEngine):
             "returned_value": 0,
             "return_transactions": 0
         })
+
+        numeric_columns = [
+            "quantity",
+            "revenue",
+            "orders",
+            "average_price",
+            "returned_quantity",
+            "returned_value",
+            "return_transactions",
+        ]
+        for column in numeric_columns:
+            if column in summary.columns:
+                summary[column] = pd.to_numeric(
+                    summary[column],
+                    errors="coerce",
+                ).fillna(0.0)
 
         summary["return_rate"] = (
             summary["returned_quantity"] /
@@ -143,7 +186,10 @@ class ProductEngine(BaseEngine):
             .cumsum()
         )
 
-        df = df.round(2)
+        # Round financial and quantity values, but preserve contribution
+        # percentages for accurate downstream calculations and display.
+        df["net_revenue"] = df["net_revenue"].round(2)
+        df["quantity"] = df["quantity"].round(2)
 
         # ABC classification, based on cumulative NET revenue share.
         # A wide final bin (rather than a hard 100 cap) absorbs any
@@ -266,7 +312,9 @@ class ProductEngine(BaseEngine):
         Returns product-wise sales summary.
         """
 
-        sql = """
+        category_sql, category_params = self._category_filter_sql()
+
+        sql = f"""
         SELECT
             item_code,
             item_name,
@@ -275,11 +323,11 @@ class ProductEngine(BaseEngine):
             COUNT(DISTINCT invoice) AS orders,
             AVG(rate) AS average_price
         FROM sales
-        WHERE transaction_type = ?
+        WHERE transaction_type = ? {category_sql}
         GROUP BY item_code, item_name
         """
 
-        df = self.query(sql, (SALE,))
+        df = self.query(sql, (SALE, *category_params))
 
         return (
             df.sort_values(
@@ -294,7 +342,9 @@ class ProductEngine(BaseEngine):
         Returns product-wise return summary.
         """
 
-        sql = """
+        category_sql, category_params = self._category_filter_sql()
+
+        sql = f"""
         SELECT
             item_code,
             item_name,
@@ -302,16 +352,18 @@ class ProductEngine(BaseEngine):
             ABS(SUM(amount)) AS returned_value,
             COUNT(*) AS return_transactions
         FROM sales
-        WHERE transaction_type = ?
+        WHERE transaction_type = ? {category_sql}
         GROUP BY item_code, item_name
         """
 
-        return self.query(sql, (RETURN,))
+        return self.query(sql, (RETURN, *category_params))
 
     def _monthly_product_sales(self) -> pd.DataFrame:
         """
         Returns monthly product sales summary.
         """
+
+        category_sql, category_params = self._category_filter_sql()
 
         sql = f"""
         SELECT
@@ -321,12 +373,12 @@ class ProductEngine(BaseEngine):
             SUM(stock_qty) AS quantity,
             SUM(amount) AS revenue
         FROM sales
-        WHERE transaction_type = ?
+        WHERE transaction_type = ? {category_sql}
         GROUP BY month, item_code, item_name
         ORDER BY month
         """
 
-        return self.query(sql, (SALE,))
+        return self.query(sql, (SALE, *category_params))
 
     # =====================================================
     # Sales Analysis
@@ -345,7 +397,7 @@ class ProductEngine(BaseEngine):
         return (
             self.product_sales
             .nlargest(limit, "quantity")
-            [["item_name", "quantity"]]
+            [["item_code", "quantity"]]
             .reset_index(drop=True)
         )
 
@@ -362,7 +414,7 @@ class ProductEngine(BaseEngine):
         return (
             self.product_sales
             .nsmallest(limit, "quantity")
-            [["item_name", "quantity"]]
+            [["item_code", "quantity"]]
             .reset_index(drop=True)
         )
 
@@ -383,7 +435,7 @@ class ProductEngine(BaseEngine):
         return (
             self.product_sales
             .nlargest(limit, "revenue")
-            [["item_name", "revenue"]]
+            [["item_code", "revenue"]]
             .reset_index(drop=True)
         )
 
@@ -400,7 +452,7 @@ class ProductEngine(BaseEngine):
         return (
             self.product_sales
             .nsmallest(limit, "revenue")
-            [["item_name", "revenue"]]
+            [["item_code", "revenue"]]
             .reset_index(drop=True)
         )
 
@@ -420,7 +472,7 @@ class ProductEngine(BaseEngine):
         return (
             self.product_summary
             .nlargest(limit, "returned_quantity")
-            [["item_name", "returned_quantity"]]
+            [["item_code", "returned_quantity"]]
             .reset_index(drop=True)
         )
 
@@ -438,7 +490,7 @@ class ProductEngine(BaseEngine):
             self.product_summary
             .query("returned_quantity > 0")
             .nsmallest(limit, "returned_quantity")
-            [["item_name", "returned_quantity"]]
+            [["item_code", "returned_quantity"]]
             .reset_index(drop=True)
         )
 
@@ -455,7 +507,7 @@ class ProductEngine(BaseEngine):
         return (
             self.product_summary
             .nlargest(limit, "returned_value")
-            [["item_name", "returned_value"]]
+            [["item_code", "returned_value"]]
             .reset_index(drop=True)
         )
 
@@ -473,7 +525,7 @@ class ProductEngine(BaseEngine):
             self.product_summary
             .query("returned_value > 0")
             .nsmallest(limit, "returned_value")
-            [["item_name", "returned_value"]]
+            [["item_code", "returned_value"]]
             .reset_index(drop=True)
         )
 
@@ -493,7 +545,7 @@ class ProductEngine(BaseEngine):
             .query("quantity > 0")
             .query("returned_quantity > 0")
             .nlargest(limit, "return_rate")
-            [["item_name", "return_rate"]]
+            [["item_code", "return_rate"]]
             .reset_index(drop=True)
         )
 
@@ -521,7 +573,7 @@ class ProductEngine(BaseEngine):
             .query("returned_value > 0")
             .nlargest(limit, "return_value_rate")
             [[
-                "item_name",
+                "item_code",
                 "revenue",
                 "returned_value",
                 "return_value_rate"
@@ -675,7 +727,7 @@ class ProductEngine(BaseEngine):
             growth
             .nlargest(limit, "quantity_change")
             [[
-                "item_name",
+                "item_code",
                 "quantity_change"
             ]]
             .reset_index(drop=True)
@@ -699,7 +751,7 @@ class ProductEngine(BaseEngine):
             growth
             .nlargest(limit, "revenue_change")
             [[
-                "item_name",
+                "item_code",
                 "revenue_change"
             ]]
             .reset_index(drop=True)
@@ -733,7 +785,7 @@ class ProductEngine(BaseEngine):
             self.product_contribution
             .nlargest(limit, "net_revenue_contribution")
             [[
-                "item_name",
+                "item_code",
                 "net_revenue",
                 "net_revenue_contribution"
             ]]
@@ -754,7 +806,7 @@ class ProductEngine(BaseEngine):
             self.product_contribution
             .nlargest(limit, "quantity_contribution")
             [[
-                "item_name",
+                "item_code",
                 "quantity",
                 "quantity_contribution"
             ]]
@@ -773,7 +825,7 @@ class ProductEngine(BaseEngine):
             self.product_contribution[
                 self.product_contribution["item_code"] == product_code
             ][[
-                "item_name",
+                "item_code",
                 "quantity_contribution",
                 "net_revenue",
                 "net_revenue_contribution",
@@ -783,23 +835,32 @@ class ProductEngine(BaseEngine):
         )
 
     def pareto_products(self) -> pd.DataFrame:
-        """
-        Products responsible for roughly 80% of NET revenue.
-        """
+        """Return products required to reach at least 80% of net revenue."""
 
-        return (
-            self.product_contribution[
-                self.product_contribution[
-                    "cumulative_net_revenue"
-                ] <= 80
-            ][[
-                "item_name",
+        contribution = self.product_contribution.copy()
+
+        if contribution.empty:
+            return contribution.copy()
+
+        contribution = contribution.sort_values(
+            "cumulative_net_revenue"
+        ).reset_index(drop=True)
+
+        threshold_rows = contribution.index[
+            contribution["cumulative_net_revenue"] >= 80
+        ]
+
+        if len(threshold_rows) > 0:
+            contribution = contribution.iloc[: int(threshold_rows[0]) + 1]
+
+        return contribution[
+            [
+                "item_code",
                 "net_revenue",
                 "net_revenue_contribution",
-                "cumulative_net_revenue"
-            ]]
-            .reset_index(drop=True)
-        )
+                "cumulative_net_revenue",
+            ]
+        ].reset_index(drop=True)
 
     def pareto_summary(self) -> pd.DataFrame:
         """
@@ -919,7 +980,7 @@ class ProductEngine(BaseEngine):
             self.product_contribution
             .query("abc_class == @abc_class")
             [[
-                "item_name",
+                "item_code",
                 "net_revenue",
                 "net_revenue_contribution",
                 "cumulative_net_revenue"
@@ -946,7 +1007,7 @@ class ProductEngine(BaseEngine):
             .query("abc_class == @abc_class")
             .nlargest(limit, "net_revenue")
             [[
-                "item_name",
+                "item_code",
                 "net_revenue",
                 "net_revenue_contribution"
             ]]
@@ -1003,10 +1064,12 @@ class ProductEngine(BaseEngine):
 
     def product_details(self, product_code: str) -> pd.DataFrame:
         """
-        Returns all transactions for a given product.
+        Returns transactions for a product in the selected category.
         """
 
-        sql = """
+        category_sql, category_params = self._category_filter_sql()
+
+        sql = f"""
         SELECT
             invoice,
             posting_date,
@@ -1016,8 +1079,8 @@ class ProductEngine(BaseEngine):
             amount,
             transaction_type
         FROM sales
-        WHERE item_code = ?
+        WHERE item_code = ? {category_sql}
         ORDER BY posting_date
         """
 
-        return self.query(sql, (product_code,))
+        return self.query(sql, (product_code, *category_params))

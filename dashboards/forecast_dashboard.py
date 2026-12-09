@@ -21,6 +21,12 @@ from dashboards.components.theme import AQUA, DEEP_OCEAN, OCEAN, apply_theme
 from engines.forecast_engine import TimeSeriesEngine
 from database.queries import SalesQueries
 
+from dashboards.components.navigation import (
+    render_brand,
+    render_navigation,
+)
+from utils.category_filter import render_category_filter
+from utils.formatters import format_inr, format_indian_number
 
 # ============================================================
 # DESIGN SYSTEM
@@ -52,23 +58,15 @@ def safe_float(value: object, default: float = 0.0) -> float:
 
 
 def format_currency(value: float) -> str:
-    value = safe_float(value)
-    if abs(value) >= 1_000_000_000:
-        return f"₹{value / 1_000_000_000:.2f}B"
-    if abs(value) >= 1_000_000:
-        return f"₹{value / 1_000_000:.2f}M"
-    if abs(value) >= 1_000:
-        return f"₹{value / 1_000:.1f}K"
-    return f"₹{value:,.0f}"
+    """Format currency using the shared Indian INR formatter."""
+
+    return format_inr(safe_float(value), decimals=2, compact=True)
 
 
 def format_number(value: float) -> str:
-    value = safe_float(value)
-    if abs(value) >= 1_000_000:
-        return f"{value / 1_000_000:.2f}M"
-    if abs(value) >= 1_000:
-        return f"{value / 1_000:.1f}K"
-    return f"{value:,.0f}"
+    """Format counts and quantities with Indian digit grouping."""
+
+    return format_indian_number(safe_float(value), decimals=0)
 
 
 def format_percentage(value: float) -> str:
@@ -998,7 +996,7 @@ def render_forecast_chart(
     fig.update_yaxes(
         title_text="Revenue",
         tickprefix="₹",
-        tickformat="~s",
+        tickformat=",.0f",
     )
     fig = style_figure(fig, height=430)
 
@@ -1208,6 +1206,7 @@ def render_forecast_dashboard(
     latest_date = SalesQueries.get_latest_posting_date()
 
     render_header(latest_date)
+    render_category_filter()
 
     (
         periods,

@@ -31,6 +31,9 @@ from dashboards.components.theme import (
 )
 from engines.regional_engine import RegionalEngine
 from engines.forecast_engine import TimeSeriesEngine
+from utils.category_filter import render_category_filter
+from utils.category_normalizer import normalize_category
+from utils.formatters import format_inr, format_indian_number
 
 
 # ============================================================
@@ -54,39 +57,30 @@ GRID_DARK = "rgba(216,245,247,0.55)"
 
 SHADOW = "0 12px 32px rgba(5, 57, 70, 0.08)"
 
+# Internal company transactions must not contribute to external sales KPIs.
+INTERNAL_CUSTOMER_NAMES = frozenset(
+    {
+        "aqvastar smart flow solutions (internal)",
+        "aqvastar smart flow solutions - w2",
+        "aqvastar smart flow solutions -delhi",
+    }
+)
+
 
 # ============================================================
 # FORMATTING
 # ============================================================
 
 def format_currency(value: float) -> str:
-    """Format Indian currency using compact business notation."""
+    """Format Indian currency using the shared formatter."""
 
-    numeric_value = float(value)
-    absolute_value = abs(numeric_value)
-    sign = "-" if numeric_value < 0 else ""
-
-    if absolute_value >= 1_000_000_000:
-        return f"{sign}₹{absolute_value / 1_000_000_000:.2f}B"
-
-    if absolute_value >= 1_000_000:
-        return f"{sign}₹{absolute_value / 1_000_000:.2f}M"
-
-    if absolute_value >= 1_000:
-        return f"{sign}₹{absolute_value / 1_000:.2f}K"
-
-    return f"{sign}₹{absolute_value:,.0f}"
+    return format_inr(value, decimals=2, compact=True)
 
 
 def format_number(value: float) -> str:
-    """Format counts and quantities."""
+    """Format counts and quantities using Indian comma grouping."""
 
-    numeric_value = float(value)
-
-    if numeric_value.is_integer():
-        return f"{int(numeric_value):,}"
-
-    return f"{numeric_value:,.1f}"
+    return format_indian_number(value, decimals=1)
 
 
 def safe_float(
@@ -121,26 +115,53 @@ def _get_sales_dataframe(
     if not database_path.exists():
         return pd.DataFrame()
 
-    query = """
-        SELECT
-            invoice,
-            item_name,
-            item_group,
-            customer,
-            place_of_supply,
-            posting_date,
-            stock_qty,
-            amount,
-            transaction_type
-        FROM sales
-    """
+    # Select optional ERP fields only when they exist in this database.
+    # This keeps the dashboard compatible with older sales.db versions.
+    base_columns = [
+        "invoice",
+        "item_name",
+        "item_group",
+        "customer",
+        "place_of_supply",
+        "posting_date",
+        "stock_qty",
+        "amount",
+        "transaction_type",
+    ]
+    optional_columns = [
+        "item_code",
+        "total_amount",
+        "total_tax",
+        "total_other_charges",
+        "cgst_amount",
+        "igst_amount",
+        "sgst_amount",
+        "discount_percent",
+        "rate",
+    ]
 
     try:
         with sqlite3.connect(database_path) as connection:
-            dataframe = pd.read_sql_query(
-                query,
-                connection,
+            schema_rows = connection.execute(
+                "PRAGMA table_info(sales)"
+            ).fetchall()
+            available_columns = {
+                str(row[1]) for row in schema_rows
+            }
+            selected_columns = [
+                column
+                for column in base_columns + optional_columns
+                if column in available_columns
+            ]
+            if not selected_columns:
+                return pd.DataFrame()
+
+            query = (
+                "SELECT "
+                + ", ".join(f'"{column}"' for column in selected_columns)
+                + " FROM sales"
             )
+            dataframe = pd.read_sql_query(query, connection)
     except sqlite3.Error:
         return pd.DataFrame()
 
@@ -152,11 +173,24 @@ def _get_sales_dataframe(
         errors="coerce",
     )
 
-    for column in ("stock_qty", "amount"):
-        dataframe[column] = pd.to_numeric(
-            dataframe[column],
-            errors="coerce",
-        ).fillna(0.0)
+    numeric_columns = [
+        "stock_qty",
+        "amount",
+        "total_amount",
+        "total_tax",
+        "total_other_charges",
+        "cgst_amount",
+        "igst_amount",
+        "sgst_amount",
+        "discount_percent",
+        "rate",
+    ]
+    for column in numeric_columns:
+        if column in dataframe.columns:
+            dataframe[column] = pd.to_numeric(
+                dataframe[column],
+                errors="coerce",
+            ).fillna(0.0)
 
     dataframe["transaction_type"] = (
         dataframe["transaction_type"]
@@ -180,17 +214,63 @@ def _get_sales_dataframe(
     return dataframe
 
 
-def _sales_only(
+def _external_transactions(
     dataframe: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Return valid Sale transactions only."""
+    """Return external Sale and Return transactions with valid dates."""
 
     if dataframe.empty:
         return dataframe.copy()
 
-    return dataframe[
+    transactions = dataframe.loc[
+        dataframe["transaction_type"].isin(["Sale", "Return"])
+    ].copy()
+
+    if "customer" in transactions.columns:
+        normalized_customers = (
+            transactions["customer"]
+            .astype("string")
+            .str.strip()
+            .str.casefold()
+        )
+        transactions = transactions.loc[
+            ~normalized_customers.isin(INTERNAL_CUSTOMER_NAMES)
+        ].copy()
+
+    return transactions.dropna(
+        subset=["posting_date"],
+    ).copy()
+
+
+def _sales_only(
+    dataframe: pd.DataFrame,
+) -> pd.DataFrame:
+    """Return dated external Sale transactions only.
+
+    Internal company transactions are excluded consistently before KPI,
+    invoice-history, and revenue-chart calculations. Original database rows
+    remain untouched.
+    """
+
+    if dataframe.empty:
+        return dataframe.copy()
+
+    external_sales = dataframe.loc[
         dataframe["transaction_type"].eq("Sale")
-    ].dropna(
+    ].copy()
+
+    if "customer" in external_sales.columns:
+        normalized_customers = (
+            external_sales["customer"]
+            .astype("string")
+            .str.strip()
+            .str.casefold()
+        )
+        external_sales = external_sales.loc[
+            ~normalized_customers.isin(INTERNAL_CUSTOMER_NAMES)
+        ].copy()
+
+    return external_sales.dropna(
         subset=["posting_date"],
     ).copy()
 
@@ -441,8 +521,7 @@ def inject_sales_css() -> None:
         ================================================== */
 
         .st-key-sales_revenue_section,
-        .st-key-sales_breakdown_section,
-        .st-key-sales_insights_section {{
+        .st-key-sales_breakdown_section {{
             position: relative;
             overflow: hidden;
 
@@ -454,8 +533,7 @@ def inject_sales_css() -> None:
             padding: 1.25rem 1.35rem 2.05rem;
         }}
 
-        .st-key-sales_revenue_section,
-        .st-key-sales_insights_section {{
+        .st-key-sales_revenue_section {{
             background:
                 linear-gradient(
                     145deg,
@@ -616,13 +694,19 @@ def inject_sales_css() -> None:
             gap: 0.65rem;
         }}
 
+        /* Base style for HTML KPI cards */
         .sales-kpi {{
+            box-sizing: border-box;
             min-width: 0;
+            height: 86px;
             padding: 0.78rem 0.82rem;
             border: 1px solid #D6E7EB;
             border-radius: 13px;
             background: #FFFFFF;
             box-shadow: 0 6px 18px rgba(7,63,76,0.045);
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-start;
         }}
 
         .sales-kpi-label {{
@@ -647,6 +731,158 @@ def inject_sales_css() -> None:
             font-size: 0.57rem;
             line-height: 1.3;
         }}
+
+        /* Monthly Order History matches the Executive KPI typography. */
+        .sales-order-kpi-strip {{
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.65rem;
+            margin: 0.75rem 0 0.55rem;
+        }}
+
+        .sales-order-kpi {{
+            box-sizing: border-box;
+            min-width: 0;
+            min-height: 86px;
+            padding: 0.78rem 0.82rem;
+            border: 1px solid #D6E7EB;
+            border-radius: 13px;
+            background: #FFFFFF;
+            box-shadow: 0 6px 18px rgba(7,63,76,0.045);
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-start;
+        }}
+
+        .sales-order-kpi-label {{
+            color: #198C9B;
+            font-size: 0.57rem;
+            font-weight: 800;
+            letter-spacing: 0.10em;
+            text-transform: uppercase;
+        }}
+
+        .sales-order-kpi-value {{
+            color: {TEXT};
+            font-size: 1.28rem;
+            line-height: 1.05;
+            font-weight: 800;
+            letter-spacing: -0.025em;
+            margin: 0.30rem 0 0.16rem;
+        }}
+
+        .sales-order-kpi-note {{
+            color: {MUTED};
+            font-size: 0.57rem;
+            line-height: 1.3;
+        }}
+
+
+        /* ==================================================
+           REVENUE DRILLDOWN
+        ================================================== */
+
+        .sales-drilldown-header {{
+            margin: 0.35rem 0 0.75rem;
+        }}
+
+        .sales-drilldown-kicker {{
+            color: #11899A;
+            font-size: 0.60rem;
+            font-weight: 800;
+            letter-spacing: 0.16em;
+            text-transform: uppercase;
+            margin-bottom: 0.18rem;
+        }}
+
+        .sales-drilldown-title {{
+            color: {TEXT};
+            font-size: 1.12rem;
+            font-weight: 800;
+            letter-spacing: -0.025em;
+        }}
+
+        .sales-drilldown-description {{
+            color: {MUTED};
+            font-size: 0.72rem;
+            line-height: 1.4;
+            margin-top: 0.22rem;
+        }}
+
+
+        /* ==================================================
+           MONTHLY ORDER HISTORY: CLEAN LIGHT SURFACE
+        ================================================== */
+
+        .st-key-sales_order_history_section {{
+            margin: 1.1rem 0 1.65rem;
+            padding: 1.25rem 1.35rem 1.35rem;
+            border: 1px solid #D9E8EC;
+            border-radius: 18px;
+            background: #FFFFFF;
+            box-shadow: 0 10px 28px rgba(5, 57, 70, 0.055);
+            color: {TEXT};
+            font-family: inherit !important;
+        }}
+
+        /* Keep Order History typography consistent with the rest of the app. */
+        .st-key-sales_order_history_section,
+        .st-key-sales_order_history_section *,
+        .st-key-sales_order_history_section [data-baseweb],
+        .st-key-sales_order_history_section [data-testid="stMetric"] * {{
+            font-family: inherit !important;
+        }}
+
+        /* Streamlit's dataframe uses Glide Data Grid for canvas text. */
+        .st-key-sales_order_history_section [data-testid="stDataFrame"] {{
+            --gdg-font-family: inherit;
+            --gdg-font-style: normal;
+            font-family: inherit !important;
+        }}
+
+        .st-key-sales_order_history_section [data-testid="stWidgetLabel"] p,
+        .st-key-sales_order_history_section label,
+        .st-key-sales_order_history_section [data-testid="stMetricLabel"],
+        .st-key-sales_order_history_section [data-testid="stMetricValue"],
+        .st-key-sales_order_history_section [data-testid="stMetricDelta"] {{
+            color: {TEXT} !important;
+        }}
+
+        .st-key-sales_order_history_section [data-baseweb="select"] > div,
+        .st-key-sales_order_history_section [data-baseweb="input"] > div,
+        .st-key-sales_order_history_section input {{
+            background: #F8FBFC !important;
+            color: {TEXT} !important;
+            border-color: #D6E6EA !important;
+            border-radius: 10px !important;
+        }}
+
+        .st-key-sales_order_history_section [data-baseweb="select"] *,
+        .st-key-sales_order_history_section input::placeholder {{
+            color: {TEXT} !important;
+            -webkit-text-fill-color: {TEXT} !important;
+        }}
+
+        .st-key-sales_order_history_section [data-testid="stMetric"] {{
+            padding: 0.8rem 0.9rem;
+            border: 1px solid #E1ECEF;
+            border-radius: 12px;
+            background: #F8FBFC;
+        }}
+
+        .st-key-sales_order_history_section [data-testid="stDataFrame"] {{
+            border: 1px solid #E0EAED;
+            border-radius: 12px;
+            overflow: hidden;
+            color-scheme: light;
+        }}
+
+        .st-key-sales_order_history_section [data-testid="stCaptionContainer"] p {{
+            color: #617982 !important;
+            font-size: 0.72rem;
+            line-height: 1.45;
+        }}
+
 
         /* ==================================================
            CHARTS
@@ -733,86 +969,6 @@ def inject_sales_css() -> None:
 
 
         /* ==================================================
-           INSIGHTS
-        ================================================== */
-
-        .sales-insight {{
-            display: flex;
-
-            align-items: center;
-
-            gap: 12px;
-
-            min-height: 56px;
-
-            margin:
-                0
-                0
-                18px;
-
-            padding:
-                10px
-                14px;
-
-            border:
-                1px solid
-                #CFE7EB;
-
-            border-radius: 14px;
-
-            background:
-                linear-gradient(
-                    120deg,
-                    #F5FBFC 0%,
-                    #EAF7F9 100%
-                );
-
-            color: #52727B;
-
-            font-size: 0.70rem;
-            line-height: 1.45;
-        }}
-
-        .sales-insight-icon {{
-            display: flex;
-
-            align-items: center;
-            justify-content: center;
-
-            flex: 0 0 auto;
-
-            width: 32px;
-            height: 32px;
-
-            border-radius: 50%;
-
-            background: #11AFC1;
-
-            color: #FFFFFF;
-
-            font-size: 0.9rem;
-            font-weight: 800;
-        }}
-
-        .sales-insight-label {{
-            color: #087C8A;
-
-            font-size: 0.61rem;
-            font-weight: 800;
-
-            letter-spacing: 0.13em;
-            text-transform: uppercase;
-
-            margin-bottom: 2px;
-        }}
-
-        .sales-insight-value {{
-            color: #0A9AAA;
-            font-weight: 800;
-        }}
-
-
-        /* ==================================================
            RESPONSIVE
         ================================================== */
 
@@ -828,6 +984,10 @@ def inject_sales_css() -> None:
 
             .sales-kpi {{
                 border: 1px solid #E1ECEF;
+            }}
+
+            .sales-order-kpi-strip {{
+                grid-template-columns: repeat(2, minmax(0, 1fr));
             }}
 
             .sales-chart-grid {{
@@ -862,7 +1022,8 @@ def inject_sales_css() -> None:
                 padding-right: 13px;
             }}
 
-            .sales-kpi-strip {{
+            .sales-kpi-strip,
+            .sales-order-kpi-strip {{
                 grid-template-columns: 1fr;
             }}
         }}
@@ -1054,11 +1215,17 @@ def render_header(
 
 def render_kpis(
     sales: pd.DataFrame,
+    transactions: pd.DataFrame | None = None,
 ) -> None:
-    """Render the five executive Sales Performance KPIs."""
+    """Render executive KPIs using revenue after returns."""
 
+    revenue_transactions = (
+        transactions
+        if transactions is not None
+        else sales
+    )
     total_revenue = safe_float(
-        sales["amount"].sum()
+        revenue_transactions["amount"].sum()
     )
 
     total_orders = float(
@@ -1073,9 +1240,9 @@ def render_kpis(
 
     sales_velocity = 0.0
 
-    if not sales.empty:
-        first_date = sales["posting_date"].min()
-        last_date = sales["posting_date"].max()
+    if not revenue_transactions.empty:
+        first_date = revenue_transactions["posting_date"].min()
+        last_date = revenue_transactions["posting_date"].max()
 
         if (
             not pd.isna(first_date)
@@ -1097,8 +1264,8 @@ def render_kpis(
             )
 
     monthly = (
-        sales.assign(
-            month=sales["posting_date"]
+        revenue_transactions.assign(
+            month=revenue_transactions["posting_date"]
             .dt.to_period("M")
         )
         .groupby(
@@ -1129,26 +1296,51 @@ def render_kpis(
                 * 100.0
             )
 
-    metrics = [
-        (
-            "TOTAL REVENUE",
-            format_currency(
-                total_revenue
-            ),
-            "Net recorded sales revenue",
-        ),
+    # Header (title/description) for the executive KPI block.
+    st.markdown(
+        '<div class="sales-executive-summary">'
+        '<div class="sales-executive-kicker">Revenue</div>'
+        '<div class="sales-executive-title">Executive KPIs</div>'
+        '<div class="sales-executive-description">'
+        'A quick view of revenue scale, order value, '
+        'sales velocity and growth.'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    kpi_columns = st.columns(
+        5,
+        gap="small",
+    )
+
+    # ----- Total Revenue: normal KPI card -----
+    with kpi_columns[0]:
+        st.markdown(
+            '<div class="sales-kpi">'
+            '<div class="sales-kpi-label">'
+            'NET REVENUE'
+            '</div>'
+            '<div class="sales-kpi-value">'
+            f'{format_currency(total_revenue)}'
+            '</div>'
+            '<div class="sales-kpi-note">'
+            'Sales revenue after returns'
+            '</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+    # ----- Other four KPIs remain HTML cards -----
+    other_metrics = [
         (
             "TOTAL ORDERS",
-            format_number(
-                total_orders
-            ),
+            format_number(total_orders),
             "Distinct sales invoices",
         ),
         (
             "AVG ORDER VALUE",
-            format_currency(
-                average_order_value
-            ),
+            format_currency(average_order_value),
             "Revenue per order",
         ),
         (
@@ -1166,50 +1358,411 @@ def render_kpis(
         ),
     ]
 
-    cards = "".join(
-        (
-            '<div class="sales-kpi">'
-            f'<div class="sales-kpi-label">'
-            f'{label}'
-            '</div>'
-            f'<div class="sales-kpi-value">'
-            f'{value}'
-            '</div>'
-            f'<div class="sales-kpi-note">'
-            f'{note}'
-            '</div>'
-            '</div>'
-        )
-        for label, value, note in metrics
-    )
+    for column, (label, value, note) in zip(
+        kpi_columns[1:],
+        other_metrics,
+    ):
+        with column:
+            st.markdown(
+                '<div class="sales-kpi">'
+                f'<div class="sales-kpi-label">'
+                f'{label}'
+                '</div>'
+                f'<div class="sales-kpi-value">'
+                f'{value}'
+                '</div>'
+                f'<div class="sales-kpi-note">'
+                f'{note}'
+                '</div>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
 
-    html = (
-        '<section class="sales-executive-summary">'
 
-        '<div class="sales-executive-kicker">'
-        'Revenue'
-        '</div>'
-
-        '<div class="sales-executive-title">'
-        'Executive KPIs'
-        '</div>'
-
-        '<div class="sales-executive-description">'
-        'A quick view of revenue scale, order value, '
-        'sales velocity and growth.'
-        '</div>'
-
-        f'<div class="sales-kpi-strip">'
-        f'{cards}'
-        '</div>'
-
-        '</section>'
-    )
+def render_monthly_order_history(
+    sales: pd.DataFrame,
+) -> None:
+    """Render monthly invoice history with expandable line-item details."""
 
     st.markdown(
-        html,
+        '<div class="sales-drilldown-header">'
+        '<div class="sales-drilldown-kicker">TRANSACTION TRACEABILITY</div>'
+        '<div class="sales-drilldown-title">Monthly Order History</div>'
+        '<div class="sales-drilldown-description">'
+        'Choose a month and year to inspect invoices and verify the '
+        'revenue total against individual transactions.'
+        '</div></div>',
         unsafe_allow_html=True,
     )
+
+    if sales.empty or "posting_date" not in sales.columns:
+        st.info("No invoice history is available for the current selection.")
+        return
+
+    history = sales.copy()
+    history["posting_date"] = pd.to_datetime(
+        history["posting_date"],
+        errors="coerce",
+    )
+    history = history.dropna(subset=["posting_date", "invoice"]).copy()
+    if history.empty:
+        st.info("No dated invoices are available for the current selection.")
+        return
+
+    history["invoice"] = history["invoice"].astype("string").str.strip()
+    history = history[history["invoice"].notna() & history["invoice"].ne("")]
+    if history.empty:
+        st.info("No valid invoice numbers are available.")
+        return
+
+    history["year"] = history["posting_date"].dt.year
+    history["month"] = history["posting_date"].dt.month
+    year_values = sorted(
+        {int(value) for value in history["year"].dropna().tolist()},
+        reverse=True,
+    )
+    if not year_values:
+        st.info("No invoice dates are available.")
+        return
+
+    selector_columns = st.columns(2)
+    with selector_columns[0]:
+        selected_year = st.selectbox(
+            "Year",
+            options=year_values,
+            key="sales_order_history_year",
+        )
+
+    available_months = sorted(
+        {
+            int(value)
+            for value in history.loc[
+                history["year"] == selected_year, "month"
+            ].dropna().tolist()
+        }
+    )
+    month_labels = {
+        month: pd.Timestamp(
+            year=int(selected_year), month=month, day=1
+        ).strftime("%B")
+        for month in available_months
+    }
+    with selector_columns[1]:
+        selected_month = st.selectbox(
+            "Month",
+            options=available_months,
+            format_func=lambda value: month_labels[int(value)],
+            key="sales_order_history_month",
+        )
+
+    monthly = history.loc[
+        (history["year"] == selected_year)
+        & (history["month"] == selected_month)
+    ].copy()
+    if monthly.empty:
+        st.info("No invoices found for this month.")
+        return
+
+    search_value = st.text_input(
+        "Search invoice or customer",
+        placeholder="Enter an invoice number or customer name",
+        key="sales_order_history_search",
+    ).strip().casefold()
+
+    invoice_records: list[dict[str, Any]] = []
+    for invoice_number, invoice_rows in monthly.groupby(
+        "invoice", sort=False, dropna=True
+    ):
+        amount = safe_float(invoice_rows["amount"].sum())
+        has_complete_total = (
+            "total_amount" in invoice_rows.columns
+            and invoice_rows["total_amount"].notna().all()
+        )
+        total_amount: float | None = (
+            safe_float(invoice_rows["total_amount"].sum())
+            if has_complete_total
+            else None
+        )
+        tax = (
+            safe_float(invoice_rows["total_tax"].sum())
+            if "total_tax" in invoice_rows.columns
+            else 0.0
+        )
+        customers = invoice_rows["customer"].dropna().astype(str).unique()
+        dates = invoice_rows["posting_date"].dropna()
+        invoice_records.append(
+            {
+                "Invoice": str(invoice_number),
+                "Date": dates.min().strftime("%d %b %Y") if not dates.empty else "",
+                "Customer": ", ".join(customers[:2]) if len(customers) else "Unspecified",
+                "Items": int(len(invoice_rows)),
+                "Revenue (excl. tax)": amount,
+                "Tax": tax,
+                "Invoice Total": total_amount,
+                "_rows": invoice_rows,
+            }
+        )
+
+    if search_value:
+        invoice_records = [
+            record for record in invoice_records
+            if search_value in record["Invoice"].casefold()
+            or search_value in record["Customer"].casefold()
+        ]
+
+    invoice_records.sort(
+        key=lambda record: record["Date"],
+        reverse=True,
+    )
+    if not invoice_records:
+        st.info("No invoices match your search.")
+        return
+
+    visible_revenue = sum(
+        safe_float(record["Revenue (excl. tax)"])
+        for record in invoice_records
+    )
+    complete_total_records = [
+        record for record in invoice_records
+        if record["Invoice Total"] is not None
+    ]
+    visible_total = sum(
+        safe_float(record["Invoice Total"])
+        for record in complete_total_records
+    )
+    order_kpis = [
+        ("INVOICES", format_number(float(len(invoice_records))), "Invoices in selected month"),
+        ("REVENUE (EXCL. TAX)", format_currency(visible_revenue), "Tax-exclusive invoice value"),
+        ("INVOICE TOTAL", format_currency(visible_total), "Tax-inclusive total where available"),
+    ]
+    order_kpi_cards = "".join(
+        (
+            '<div class="sales-order-kpi">'
+            f'<div class="sales-order-kpi-label">{label}</div>'
+            f'<div class="sales-order-kpi-value">{value}</div>'
+            f'<div class="sales-order-kpi-note">{note}</div>'
+            '</div>'
+        )
+        for label, value, note in order_kpis
+    )
+    st.markdown(
+        f'<div class="sales-order-kpi-strip">{order_kpi_cards}</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.caption(
+        "Reconciliation uses the same tax-exclusive Amount field as Total Revenue. "
+        "Tax-inclusive invoice totals are shown only when every line has an ERP "
+        "Total value. The figures reflect the current category filter and search."
+    )
+
+    table_rows = [
+        {
+            key: value
+            for key, value in record.items()
+            if not key.startswith("_")
+        }
+        for record in invoice_records
+    ]
+    display_table = pd.DataFrame(table_rows)
+    for column in ("Revenue (excl. tax)", "Tax", "Invoice Total"):
+        if column in display_table.columns:
+            display_table[column] = display_table[column].map(
+                lambda value: (
+                    format_currency(safe_float(value))
+                    if value is not None and not pd.isna(value)
+                    else "Unavailable"
+                )
+            )
+    st.caption("Select an invoice row to view its individual line items.")
+    table_event = st.dataframe(
+        display_table,
+        use_container_width=True,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="sales_order_history_table",
+    )
+
+    # Streamlit's dataframe selection state is a TypedDict whose
+    # `selection` and `rows` keys are optional. Use `.get()` so Pylance
+    # and runtime both handle an unselected table safely.
+    selection_state = table_event.get("selection")
+    selected_rows = (
+        selection_state.get("rows", [])
+        if selection_state is not None
+        else []
+    )
+    if selected_rows:
+        selected_index = int(selected_rows[0])
+        if 0 <= selected_index < len(invoice_records):
+            selected_record = invoice_records[selected_index]
+            invoice_rows = selected_record["_rows"]
+            invoice_total = selected_record["Invoice Total"]
+            total_text = (
+                format_currency(safe_float(invoice_total))
+                if invoice_total is not None
+                else "Unavailable"
+            )
+            st.markdown(
+                f'**Invoice details: {selected_record["Invoice"]}**'
+            )
+            st.caption(
+                f'{selected_record["Customer"]} · '
+                f'{selected_record["Date"]} · Invoice total: {total_text}'
+            )
+
+            detail_columns = [
+                column
+                for column in (
+                    "item_code",
+                    "item_name",
+                    "stock_qty",
+                    "rate",
+                    "discount_percent",
+                    "amount",
+                    "total_tax",
+                    "total_amount",
+                )
+                if column in invoice_rows.columns
+            ]
+            if not detail_columns:
+                st.info("Line-item details are not available in this database.")
+            else:
+                details = invoice_rows[detail_columns].copy()
+                details = details.rename(
+                    columns={
+                        "item_code": "Item Code",
+                        "item_name": "Product",
+                        "stock_qty": "Quantity",
+                        "rate": "Rate",
+                        "discount_percent": "Discount %",
+                        "amount": "Line Amount",
+                        "total_tax": "Tax",
+                        "total_amount": "Line Total",
+                    }
+                )
+                for amount_column in ("Line Amount", "Tax", "Line Total", "Rate"):
+                    if amount_column in details.columns:
+                        details[amount_column] = details[amount_column].map(
+                            lambda value: (
+                                format_currency(safe_float(value))
+                                if value is not None and not pd.isna(value)
+                                else "Unavailable"
+                            )
+                        )
+                st.dataframe(
+                    details,
+                    use_container_width=True,
+                    hide_index=True,
+                            )
+
+
+def render_revenue_breakdown(
+    sales: pd.DataFrame,
+) -> None:
+    """Render the revenue breakdown drilldown tabs."""
+
+    st.markdown(
+        '<div class="sales-drilldown-header">'
+        '<div class="sales-drilldown-kicker">'
+        'Revenue Breakdown'
+        '</div>'
+        '<div class="sales-drilldown-title">'
+        'Where is revenue coming from?'
+        '</div>'
+        '<div class="sales-drilldown-description">'
+        'Top contributors by category, region, '
+        'customer and product for the current '
+        'selection.'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    dimensions = [
+        ("Category", "item_group"),
+        ("Region", "place_of_supply"),
+        ("Customer", "customer"),
+        ("Product", "item_name"),
+    ]
+
+    tabs = st.tabs(
+        [label for label, _ in dimensions]
+    )
+
+    for tab, (label, column_name) in zip(
+        tabs,
+        dimensions,
+    ):
+        with tab:
+            if column_name not in sales.columns:
+                st.info(
+                    f"{label} data is not available."
+                )
+                continue
+
+            contributors = sales.dropna(
+                subset=[column_name]
+            ).copy()
+
+            if contributors.empty:
+                st.info(
+                    f"No {label.lower()} are available "
+                    "for this selection."
+                )
+                continue
+
+            summary = (
+                contributors.groupby(
+                    column_name,
+                    as_index=False,
+                )
+                .agg(
+                    Revenue=("amount", "sum"),
+                    Orders=("invoice", "nunique"),
+                )
+                .sort_values(
+                    "Revenue",
+                    ascending=False,
+                )
+                .head(10)
+            )
+
+            total = safe_float(
+                sales["amount"].sum()
+            )
+
+            summary["Revenue Share"] = (
+                summary["Revenue"].map(
+                    lambda value: (
+                        f"{safe_float(value) / total:.1%}"
+                        if total != 0
+                        else "0.0%"
+                    )
+                )
+            )
+
+            summary["Revenue"] = (
+                summary["Revenue"].map(
+                    format_currency
+                )
+            )
+
+            st.dataframe(
+                summary,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    if st.button(
+        "Close revenue breakdown",
+        key="close_revenue_drilldown",
+    ):
+        st.session_state[
+            "sales_revenue_drilldown_open"
+        ] = False
+        st.rerun()
 
 
 # ============================================================
@@ -1222,19 +1775,9 @@ def render_revenue_over_time(
 ) -> None:
     """Render daily revenue."""
 
-    try:
-        daily = (
-            timeseries_engine
-            .daily_sales()
-        )
-    except (
-        KeyError,
-        TypeError,
-        ValueError,
-    ):
-        daily = pd.DataFrame()
+    daily = pd.DataFrame()
 
-    if daily.empty and not sales.empty:
+    if not sales.empty:
         daily = (
             sales.assign(
                 Date=sales["posting_date"]
@@ -1251,6 +1794,18 @@ def render_revenue_over_time(
                 }
             )  # type: ignore[call-overload]
         )
+    else:
+        try:
+            daily = (
+                timeseries_engine
+                .daily_sales()
+            )
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            daily = pd.DataFrame()
 
     figure = _daily_revenue_figure(
         daily
@@ -1395,7 +1950,7 @@ def _daily_revenue_figure(
             "color": AXIS_LIGHT,
         },
         tickprefix="₹",
-        tickformat="~s",
+        tickformat=",.0f",
     )
 
     return figure
@@ -1411,19 +1966,9 @@ def render_revenue_by_period(
 ) -> None:
     """Render monthly revenue."""
 
-    try:
-        monthly = (
-            timeseries_engine
-            .monthly_sales()
-        )
-    except (
-        KeyError,
-        TypeError,
-        ValueError,
-    ):
-        monthly = pd.DataFrame()
+    monthly = pd.DataFrame()
 
-    if monthly.empty and not sales.empty:
+    if not sales.empty:
         monthly = (
             sales.assign(
                 Month=sales["posting_date"]
@@ -1441,6 +1986,18 @@ def render_revenue_by_period(
                 }
             )  # type: ignore[call-overload]
         )
+    else:
+        try:
+            monthly = (
+                timeseries_engine
+                .monthly_sales()
+            )
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            monthly = pd.DataFrame()
 
     figure = _monthly_revenue_figure(
         monthly
@@ -1613,7 +2170,7 @@ def _monthly_revenue_figure(
             "color": AXIS_LIGHT,
         },
         tickprefix="₹",
-        tickformat="~s",
+        tickformat=",.0f",
     )
 
     return figure
@@ -1907,20 +2464,9 @@ def _region_figure(
 ) -> go.Figure:
     """Build the top-region revenue bars."""
 
-    try:
-        summary = (
-            regional_engine
-            .top_regions_by_revenue(5)
-        )
-    except (
-        AttributeError,
-        KeyError,
-        TypeError,
-        ValueError,
-    ):
-        summary = pd.DataFrame()
+    summary = pd.DataFrame()
 
-    if summary.empty and not sales.empty:
+    if not sales.empty:
         summary = (
             sales.dropna(
                 subset=["place_of_supply"]
@@ -1942,6 +2488,19 @@ def _region_figure(
             )
             .head(5)
         )
+    else:
+        try:
+            summary = (
+                regional_engine
+                .top_regions_by_revenue(5)
+            )
+        except (
+            AttributeError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            summary = pd.DataFrame()
 
     if summary.empty:
         return _empty_figure(
@@ -2066,7 +2625,7 @@ def _region_figure(
             "color": TEXT,
         },
         tickprefix="₹",
-        tickformat="~s",
+        tickformat=",.0f",
         ticks="outside",
         tickcolor="#9FBBC2",
         title_font={
@@ -2090,125 +2649,6 @@ def _region_figure(
 
 
 # ============================================================
-# SALES INSIGHTS
-# ============================================================
-
-def render_sales_insights(
-    sales: pd.DataFrame,
-) -> None:
-    """Render deterministic executive insights."""
-
-    if sales.empty:
-        message = (
-            "No sales data is available to "
-            "generate sales insights."
-        )
-
-    else:
-        monthly = (
-            sales.assign(
-                month=sales["posting_date"]
-                .dt.to_period("M")
-            )
-            .groupby(
-                "month",
-                as_index=False,
-            )["amount"]
-            .sum()
-            .sort_values(
-                by="month"
-            )  # type: ignore[call-overload]
-        )
-
-        current_month_revenue = (
-            safe_float(
-                monthly.iloc[-1]["amount"]
-            )
-            if not monthly.empty
-            else 0.0
-        )
-
-        previous_month_revenue = (
-            safe_float(
-                monthly.iloc[-2]["amount"]
-            )
-            if len(monthly) >= 2
-            else 0.0
-        )
-
-        growth = (
-            (
-                current_month_revenue
-                - previous_month_revenue
-            )
-            / abs(previous_month_revenue)
-            * 100.0
-            if previous_month_revenue != 0
-            else 0.0
-        )
-
-        category = (
-            sales.groupby(
-                "item_group"
-            )["amount"]
-            .sum()
-            .sort_values(
-                ascending=False
-            )  # type: ignore[call-overload]
-        )
-
-        region = (
-            sales.groupby(
-                "place_of_supply"
-            )["amount"]
-            .sum()
-            .sort_values(
-                ascending=False
-            )  # type: ignore[call-overload]
-        )
-
-        top_category = (
-            str(category.index[0])
-            if not category.empty
-            else "N/A"
-        )
-
-        top_region = (
-            str(region.index[0])
-            if not region.empty
-            else "N/A"
-        )
-
-        message = (
-            "Revenue changed by "
-            f'<span class="sales-insight-value">'
-            f'{growth:+.2f}%'
-            "</span> "
-            "in the latest month. "
-            f'<span class="sales-insight-value">'
-            f'{top_category}'
-            "</span> is the leading revenue category, "
-            "while "
-            f'<span class="sales-insight-value">'
-            f'{top_region}'
-            "</span> is the leading region."
-        )
-
-    st.markdown(
-        '<div class="sales-insight">'
-        '<div class="sales-insight-icon">↗</div>'
-        '<div>'
-        '<div class="sales-insight-label">'
-        'Sales Insights'
-        '</div>'
-        f'{message}'
-        '</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-
-
-# ============================================================
 # PUBLIC RENDER FUNCTION
 # ============================================================
 
@@ -2226,7 +2666,6 @@ def render_sales_performance_dashboard(
     render_brand()
     render_navigation("sales")
 
-    # ========== FIX: added target="_self" ==========
     st.markdown(
         '<a href="?page=home" '
         'target="_self" '
@@ -2242,14 +2681,16 @@ def render_sales_performance_dashboard(
         unsafe_allow_html=True,
     )
 
-    sales = _sales_only(
-        _get_sales_dataframe()
-    )
+    # Load the unfiltered dataset once. The hero's "as of" date
+    # should reflect the whole dataset, while KPIs and charts are
+    # scoped by the category filter.
+    raw_sales = _get_sales_dataframe()
+    unfiltered_sales = _sales_only(raw_sales)
 
     latest_date: pd.Timestamp | None = None
 
-    if not sales.empty:
-        candidate = sales["posting_date"].max()
+    if not unfiltered_sales.empty:
+        candidate = unfiltered_sales["posting_date"].max()
 
         if not pd.isna(candidate):
             latest_date = pd.Timestamp(
@@ -2265,9 +2706,46 @@ def render_sales_performance_dashboard(
         latest_date
     )
 
+    # ----- Single, dashboard-scoped category filter -----
+    # Positioned immediately below the hero. This is the ONLY
+    # call to render_category_filter() in this module. The
+    # shared key `selected_item_group` is defined inside
+    # utils.category_filter and MUST NOT be changed — it is
+    # what preserves the selection across tab navigation.
+    selected_category = render_category_filter()
+
+    # Normalize labels before filtering so approved aliases are treated
+    # as one category. Use the selected value returned by the widget,
+    # rather than relying on a second read of session state.
+    normalized_sales = raw_sales.copy()
+    if not normalized_sales.empty and "item_group" in normalized_sales.columns:
+        normalized_sales["item_group"] = normalized_sales[
+            "item_group"
+        ].map(normalize_category)
+
+    # Full dataset for Revenue Breakdown.
+    # This section must remain independent of the category filter.
+    all_sales = _sales_only(normalized_sales)
+
+    if selected_category == "All Categories":
+        category_sales = normalized_sales
+    elif "item_group" in normalized_sales.columns:
+        category_sales = normalized_sales.loc[
+            normalized_sales["item_group"] == selected_category
+        ].copy()
+    else:
+        category_sales = normalized_sales
+
+    # Filter before aggregating KPIs or rendering charts.
+    sales = _sales_only(category_sales)
+
     render_kpis(
-        sales
+        sales,
+        _external_transactions(category_sales),
     )
+
+    with st.container(key="sales_order_history_section"):
+        render_monthly_order_history(sales)
 
     timeseries_engine = (
         TimeSeriesEngine()
@@ -2318,34 +2796,16 @@ def render_sales_performance_dashboard(
             "Revenue Breakdown",
             "Where is revenue coming from?",
             (
-                "Compare category contribution and "
-                "the regions generating the most revenue."
+                "Explore overall category contribution and "
+                "the regions generating the most revenue, "
+                "across the entire sales dataset."
             ),
             "▥",
         )
 
         render_category_and_region(
-            sales,
+            all_sales,
             regional_engine,
-        )
-
-    with st.container(
-        key="sales_insights_section"
-    ):
-        render_section_heading(
-            "Sales Insights",
-            "What should leadership notice?",
-            (
-                "A concise summary of recent revenue "
-                "movement, category strength and "
-                "regional performance."
-            ),
-            "✦",
-            dark=True,
-        )
-
-        render_sales_insights(
-            sales
         )
 
     st.markdown(

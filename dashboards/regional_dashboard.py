@@ -20,10 +20,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from dashboards.components.navigation import (
-    render_brand,
-    render_navigation,
-)
+from utils.formatters import format_inr, format_indian_number
 from dashboards.components.theme import (
     AQUA,
     DEEP_OCEAN,
@@ -33,6 +30,12 @@ from dashboards.components.theme import (
 from engines.regional_engine import RegionalEngine
 from database.queries import SalesQueries
 
+from dashboards.components.navigation import (
+    render_brand,
+    render_navigation,
+)
+
+from utils.category_filter import render_category_filter
 
 # ============================================================
 # DESIGN SYSTEM
@@ -63,32 +66,16 @@ SHADOW_DARK = "0 14px 34px rgba(2, 42, 53, 0.15)"
 
 
 def format_currency(value: float) -> str:
-    """Format Indian currency using compact dashboard notation."""
+    """Format currency using the shared Indian formatter."""
 
-    numeric_value = float(value)
-    absolute_value = abs(numeric_value)
-
-    if absolute_value >= 1_000_000_000:
-        return f"₹{numeric_value / 1_000_000_000:.2f}B"
-
-    if absolute_value >= 1_000_000:
-        return f"₹{numeric_value / 1_000_000:.2f}M"
-
-    if absolute_value >= 1_000:
-        return f"₹{numeric_value / 1_000:.1f}K"
-
-    return f"₹{numeric_value:,.0f}"
+    return format_inr(value, decimals=2, compact=True)
 
 
 def format_number(value: float) -> str:
-    """Format dashboard counts and quantities."""
+    """Format counts and quantities using Indian digit grouping."""
 
-    numeric_value = float(value)
+    return format_indian_number(value, decimals=1)
 
-    if numeric_value.is_integer():
-        return f"{int(numeric_value):,}"
-
-    return f"{numeric_value:,.1f}"
 
 
 def format_percentage(value: float) -> str:
@@ -113,6 +100,18 @@ def safe_float(
 
     except (TypeError, ValueError):
         return default
+
+
+def _as_dataframe(value: object) -> pd.DataFrame:
+    """Normalize tabular engine output to a DataFrame for rendering."""
+
+    if isinstance(value, pd.DataFrame):
+        return value.copy()
+
+    if isinstance(value, pd.Series):
+        return value.to_frame().T
+
+    return pd.DataFrame()
 
 
 def _safe_text(
@@ -2020,9 +2019,9 @@ def render_executive_kpis(
             "Active regions in the sales footprint",
         ),
         (
-            "REVENUE",
+            "NET REVENUE",
             format_currency(total_revenue),
-            "Total recorded regional revenue",
+            "Regional sales after returns",
         ),
         (
             "ORDERS",
@@ -2189,7 +2188,7 @@ def _regional_bar_figure(
 
     figure.update_xaxes(
         tickprefix="₹" if currency else "",
-        tickformat="~s",
+        tickformat=",.0f",
     )
 
     figure.update_yaxes(
@@ -2205,7 +2204,7 @@ def render_regional_performance(
     """Render regional revenue and customer footprint."""
 
     try:
-        revenue = engine.top_regions_by_revenue(8)
+        revenue = _as_dataframe(engine.top_regions_by_revenue(8))
     except (
         KeyError,
         TypeError,
@@ -2214,7 +2213,7 @@ def render_regional_performance(
         revenue = pd.DataFrame()
 
     try:
-        customers = engine.region_customer_distribution().head(8)
+        customers = _as_dataframe(engine.region_customer_distribution()).head(8)
     except (
         KeyError,
         TypeError,
@@ -2485,7 +2484,7 @@ def render_regional_growth(
     trend = (
         recent.groupby("Month", as_index=False)
         .agg(Revenue=("Revenue", "sum"))
-        .sort_values(by="Month")
+        .sort_values(by=["Month"])
         .reset_index(drop=True)
     )
 
@@ -2526,7 +2525,7 @@ def render_regional_growth(
 
     figure.update_yaxes(
         tickprefix="₹",
-        tickformat="~s",
+        tickformat=",.0f",
     )
 
     st.markdown(
@@ -2776,7 +2775,7 @@ def render_regional_contribution(
         contribution = pd.DataFrame()
 
     try:
-        abc = engine.abc_region_analysis()
+        abc = _as_dataframe(engine.abc_region_analysis())
     except (
         KeyError,
         TypeError,
@@ -3304,7 +3303,7 @@ def render_region_lookup(
             'Top Products in Selected Region'
             '</div>'
             '<div class="chart-description">'
-            'Products generating the highest unit demand in this market.'
+            'Item codes generating the highest unit demand in this market.'
             '</div>'
             '<span class="chart-badge">Demand</span>',
             unsafe_allow_html=True,
@@ -3340,7 +3339,7 @@ def render_region_lookup(
         if not selected_monthly.empty:
             selected_monthly = (
                 selected_monthly
-                .sort_values(by="Month")
+                .sort_values(by=["Month"])
                 .tail(12)
             )
 
@@ -3383,7 +3382,7 @@ def render_region_lookup(
 
             figure.update_yaxes(
                 tickprefix="₹",
-                tickformat="~s",
+                tickformat=",.0f",
             )
 
             st.markdown(
@@ -3476,6 +3475,9 @@ def render_regional_dashboard(
     latest_date = SalesQueries.get_latest_posting_date()
 
     render_page_header(latest_date)
+
+    # Shared category filter, positioned directly below the hero.
+    render_category_filter()
 
     try:
         summary = engine.region_summary()

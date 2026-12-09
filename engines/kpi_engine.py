@@ -32,7 +32,11 @@ class KPIEngine:
         return round(
             self.scalar("""
                 SELECT COALESCE(SUM(amount),0)
-                FROM sales
+                FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
                 WHERE amount > 0
             """),
             2
@@ -42,7 +46,11 @@ class KPIEngine:
         return round(
             self.scalar("""
                 SELECT COALESCE(ABS(SUM(amount)),0)
-                FROM sales
+                FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
                 WHERE amount < 0
             """),
             2
@@ -52,7 +60,11 @@ class KPIEngine:
         return round(
             self.scalar("""
                 SELECT COALESCE(SUM(amount),0)
-                FROM sales
+                FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
             """),
             2
         )
@@ -76,7 +88,11 @@ class KPIEngine:
     def total_orders(self):
         return self.scalar("""
             SELECT COUNT(DISTINCT invoice)
-            FROM sales
+            FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
         """)
 
     def average_order_value(self):
@@ -111,7 +127,11 @@ class KPIEngine:
         return round(
             self.scalar("""
                 SELECT COALESCE(SUM(stock_qty),0)
-                FROM sales
+                FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
                 WHERE stock_qty > 0
             """),
             2
@@ -121,7 +141,11 @@ class KPIEngine:
         return round(
             self.scalar("""
                 SELECT COALESCE(SUM(stock_qty),0)
-                FROM sales
+                FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
             """),
             2
         )
@@ -129,7 +153,11 @@ class KPIEngine:
     def total_returns(self):
         return self.scalar("""
             SELECT COUNT(*)
-            FROM sales
+            FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
             WHERE transaction_type='Return'
         """)
 
@@ -144,7 +172,11 @@ class KPIEngine:
 
         return self.scalar("""
             SELECT COUNT(DISTINCT item_code)
-            FROM sales
+            FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
             WHERE transaction_type = 'Sale'
             """)
 
@@ -155,7 +187,11 @@ class KPIEngine:
     def total_customers(self):
         return self.scalar("""
             SELECT COUNT(DISTINCT customer)
-            FROM sales
+            FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
         """)
 
     def average_customer_value(self):
@@ -181,7 +217,11 @@ class KPIEngine:
                     AVG(discount_percent),
                     0
                 )
-                FROM sales
+                FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
                 WHERE discount_percent >= 0
             """),
             2
@@ -190,6 +230,41 @@ class KPIEngine:
     # =====================================================
     # UPLOAD KPIs
     # =====================================================
+
+
+    # =====================================================
+    # TAX ANALYTICS
+    # =====================================================
+
+    def tax_analytics(self):
+        """Return tax and tax-inclusive revenue metrics for sale rows."""
+        row = self.conn.execute("""
+            SELECT
+                COALESCE(SUM(amount), 0) AS revenue_excluding_tax,
+                COALESCE(SUM(total_amount), 0) AS revenue_including_tax,
+                COALESCE(SUM(cgst_amount), 0) AS cgst,
+                COALESCE(SUM(igst_amount), 0) AS igst,
+                COALESCE(SUM(sgst_amount), 0) AS sgst,
+                COALESCE(SUM(total_tax), 0) AS total_tax,
+                COALESCE(SUM(total_other_charges), 0) AS other_charges,
+                COUNT(*) AS transaction_rows,
+                SUM(CASE WHEN total_amount IS NOT NULL THEN 1 ELSE 0 END)
+                    AS rows_with_total
+            FROM (SELECT * FROM sales WHERE LOWER(TRIM(COALESCE(customer, ''))) NOT IN (
+                    'aqvastar smart flow solutions (internal)',
+                    'aqvastar smart flow solutions - w2',
+                    'aqvastar smart flow solutions -delhi'
+                )) AS sales
+            WHERE transaction_type = 'Sale'
+        """).fetchone()
+        result = dict(row) if row is not None else {}
+        transaction_rows = int(result.get("transaction_rows") or 0)
+        rows_with_total = int(result.get("rows_with_total") or 0)
+        result["total_coverage_percent"] = (
+            round(rows_with_total / transaction_rows * 100, 2)
+            if transaction_rows > 0 else 0.0
+        )
+        return result
 
     def total_uploads(self):
         return self.scalar("""

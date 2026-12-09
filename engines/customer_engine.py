@@ -3,6 +3,8 @@ from __future__ import annotations
 import pandas as pd
 
 from database.queries import SalesQueries
+from utils.category_filter import apply_category_filter
+from utils.customer_filter import exclude_internal_customer
 
 
 class CustomerEngine:
@@ -16,54 +18,53 @@ class CustomerEngine:
         self.refresh()
 
     def refresh(self) -> None:
-        """Reload all cached customer datasets."""
+        """Reload customer datasets for the selected category."""
 
         records = SalesQueries.customer_sales()
 
-        # Convert database records into a DataFrame for analysis.
         df = pd.DataFrame(records)
 
-        # Cache complete dataset.
         self.customer_df = df
 
-        # Handle an empty database safely.
         if df.empty:
             self.sales_df = pd.DataFrame()
             self.returns_df = pd.DataFrame()
             self.customer_summary_df = None
             return
 
-        # Normalize transaction type before filtering.
+        # Filter before calculating customer metrics.
+        df = apply_category_filter(df)
+        df = exclude_internal_customer(df)
+
+        self.customer_df = df
+
         transaction_type = (
             df["transaction_type"]
-            .astype(str)
+            .astype("string")
             .str.strip()
             .str.lower()
         )
 
-        # Sales only.
-        self.sales_df = df[
+        self.sales_df = df.loc[
             transaction_type == "sale"
         ].copy()
 
-        # Returns only.
-        self.returns_df = df[
+        self.returns_df = df.loc[
             transaction_type == "return"
         ].copy()
 
         self.customer_summary_df = None
 
-    def customer_summary(self):
-        """
-        Returns summary statistics for every customer.
-        """
+    def customer_summary(self) -> pd.DataFrame:
+        """Return customer metrics using net revenue after returns."""
 
         if self.customer_summary_df is not None:
             return self.customer_summary_df
 
-        df = self.sales_df
+        sales = self.sales_df
+        returns = self.returns_df
 
-        if df.empty:
+        if sales.empty and returns.empty:
             summary = pd.DataFrame(
                 columns=[
                     "customer",
@@ -78,29 +79,56 @@ class CustomerEngine:
             self.customer_summary_df = summary
             return summary
 
-        summary = (
-            df.groupby("customer")
-            .agg(
+        if sales.empty:
+            summary = returns.groupby("customer", as_index=False).agg(
+                Revenue=("amount", "sum")
+            )
+            summary["Quantity"] = 0.0
+            summary["Orders"] = 0
+            summary["First_Purchase"] = pd.NaT
+            summary["Last_Purchase"] = pd.NaT
+        else:
+            summary = sales.groupby("customer", as_index=False).agg(
                 Revenue=("amount", "sum"),
                 Quantity=("stock_qty", "sum"),
                 Orders=("invoice", "nunique"),
                 First_Purchase=("posting_date", "min"),
                 Last_Purchase=("posting_date", "max"),
             )
-            .reset_index()
-        )
 
-        summary["Average_Order_Value"] = (
-            summary["Revenue"] / summary["Orders"]
+            if not returns.empty:
+                return_revenue = returns.groupby("customer", as_index=False).agg(
+                    Return_Revenue=("amount", "sum")
+                )
+                summary = summary.merge(
+                    return_revenue,
+                    on="customer",
+                    how="outer",
+                )
+                summary["Revenue"] = (
+                    summary["Revenue"].fillna(0.0)
+                    + summary["Return_Revenue"].fillna(0.0)
+                )
+                summary = summary.drop(columns=["Return_Revenue"])
+
+            summary["Quantity"] = summary["Quantity"].fillna(0.0)
+            summary["Orders"] = summary["Orders"].fillna(0).astype(int)
+
+        summary["Average_Order_Value"] = summary.apply(
+            lambda row: (
+                float(row["Revenue"]) / int(row["Orders"])
+                if int(row["Orders"]) > 0
+                else 0.0
+            ),
+            axis=1,
         )
 
         summary = summary.sort_values(
             by="Revenue",
-            ascending=False
+            ascending=False,
         ).reset_index(drop=True)
 
         self.customer_summary_df = summary
-
         return summary
 
     def top_customers_by_revenue(self, n=10):
@@ -204,6 +232,8 @@ class CustomerEngine:
 
         summary["Contribution_Percentage"] = (
             summary["Revenue"] / total_revenue * 100
+            if total_revenue != 0
+            else 0.0
         )
 
         return summary[
@@ -251,57 +281,67 @@ class CustomerEngine:
 
         return contribution.round(2)
 
-    def pareto_summary(self):
-        """
-        Returns customers contributing to the first 80%
-        of total revenue.
-        """
+    def pareto_summary(self) -> dict[str, int | float]:
+        """Return summary statistics for the 80/20 Pareto analysis."""
 
         pareto = self.pareto_customers()
 
-        cutoff = int(pareto["Cumulative_Contribution"].ge(80).idxmax())
+        if pareto.empty:
+            return {
+                "Total_Customers": 0,
+                "Pareto_Customers": 0,
+                "Pareto_Percentage": 0.0,
+                "Revenue_Covered": 0.0,
+            }
 
-        top_customers = pareto.iloc[:cutoff + 1]
+        reached_cutoff = (
+            pareto["Cumulative_Contribution"].ge(80).to_numpy()
+        )
+
+        cutoff = int(reached_cutoff.argmax()) if reached_cutoff.any() else len(pareto) - 1
+
+        top_customers = pareto.iloc[: cutoff + 1]
+
+        total_customers = len(pareto)
 
         return {
-            "Total_Customers": len(pareto),
+            "Total_Customers": total_customers,
             "Pareto_Customers": len(top_customers),
-            "Pareto_Percentage": round(len(top_customers) / len(pareto) * 100, 2),
+            "Pareto_Percentage": round(
+                len(top_customers) / total_customers * 100, 2
+            ),
             "Revenue_Covered": round(
-                top_customers["Contribution_Percentage"].sum().item(),
-                2
-            )
+                float(top_customers["Contribution_Percentage"].sum()), 2
+            ),
         }
 
-    def abc_customer_analysis(self):
-        """
-        Classifies customers into A, B and C
-        based on cumulative revenue contribution.
-        """
+    def abc_customer_analysis(self) -> pd.DataFrame:
+        """Classify customers by cumulative revenue contribution."""
 
         pareto = self.pareto_customers().copy()
 
-        # Customer that reaches/exceeds 80%
-        a_cutoff = int(
-            pareto["Cumulative_Contribution"]
-            .ge(80)
-            .idxmax()
-        )
+        if pareto.empty:
+            pareto["Category"] = pd.Series(dtype="string")
+            return pareto
 
-        # Customer that reaches/exceeds 95%
-        b_cutoff = int(
-            pareto["Cumulative_Contribution"]
-            .ge(95)
-            .idxmax()
+        cumulative = pareto["Cumulative_Contribution"]
+
+        a_mask = cumulative.ge(80).to_numpy()
+        b_mask = cumulative.ge(95).to_numpy()
+
+        a_cutoff = (
+            int(a_mask.argmax()) if a_mask.any() else len(pareto) - 1
+        )
+        b_cutoff = (
+            int(b_mask.argmax()) if b_mask.any() else len(pareto) - 1
         )
 
         pareto["Category"] = "C"
 
-        # First 80%
         pareto.loc[:a_cutoff, "Category"] = "A"
 
-        # Next 15%
-        pareto.loc[a_cutoff + 1:b_cutoff, "Category"] = "B"
+        if b_cutoff > a_cutoff:
+            pareto.loc[a_cutoff + 1:b_cutoff, "Category"] = "B"
 
         return pareto
 
